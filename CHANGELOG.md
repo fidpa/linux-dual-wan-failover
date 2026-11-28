@@ -5,6 +5,63 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.2] - 2026-11-28: A fresh install writes wan_quality.prom, which the emergency failback depends on
+
+On a Raspberry Pi 5 with Debian 13 and v0.15.1, the metrics collector logged
+`[Errno 30] Read-only file system: '/var/lib/node_exporter'` with a traceback
+on every WAN-quality export, every 30 s (reported in #5 by
+[@ChristophKomenda](https://github.com/ChristophKomenda)). node_exporter was
+not installed, so `/var/lib/node_exporter/textfile_collector` did not exist,
+and the collector cannot create it: its unit runs under
+`ProtectSystem=strict`, at least since 0.13.0. The impact goes further than
+the Prometheus export: failover-monitor reads `wan_quality.prom`
+from that directory for the end-to-end penalty in its scoring and for the
+DNS values of the emergency failback. Without the file both stay off, and
+nothing said so apart from the traceback.
+
+### Fixed
+
+- **`install.sh` creates the textfile directory when it is missing.** The
+  new `ensure_textfile_dir` creates `/var/lib/node_exporter/textfile_collector`
+  as `root:linux-dual-wan-failover` with mode `2775`, the step that
+  `docs/reference/metrics.md` described as manual. An existing directory,
+  such as node_exporter's own, keeps its owner and mode; if the collector
+  user cannot write to it, `install.sh` prints a warning naming the
+  consequence.
+
+- **The collector warns once instead of logging a traceback every 30 s.**
+  `_writable_textfile_dir()` in `failover-metrics-collector.py` checks the
+  directory before each of the three exports (`wan_quality.prom`,
+  `failover_duration.prom`, `dns_performance.prom`). The first miss logs one
+  warning that names what stops working; later misses skip the export
+  silently. The `mkdir` that could not succeed under the unit is gone.
+
+- **`install.sh` warns about missing runtime commands.** `bc` is not
+  installed on minimal Debian systems. Without it `test_wan_quality()` in
+  `src/lib/network.sh` printed an empty `overall_score`, the collector
+  rejected the JSON for every interface, and no `wan_quality.prom` was
+  written even with the directory in place. `warn_missing_commands` checks
+  `ip`, `ping`, `dig`, `curl`, `bc`, `jq` and `python3` and names the missing
+  ones; the install continues.
+
+- **failover-monitor's log lines name the configured interfaces.** The score
+  labels were the literal strings `eth0` and `lte0` in 28 log and alert
+  texts, so a `wlan0` backup appeared in the journal as `lte0`
+  (`No failover: eth0=100 lte0=100`). They now print `PRIMARY_IFACE` and
+  `BACKUP_IFACE`.
+
+#### Documentation corrected against the code
+
+- The Requirements table in `README.md` lists `bc` and `jq`, and names the
+  Debian package for `dig` correctly (`bind9-dnsutils`, not `bind9-utils`).
+  `docs/how-to/install-from-source.md` lists the runtime commands.
+
+### Upgrade notes
+
+- Re-run `install.sh`, then restart `failover-metrics-collector`: its unit
+  only opens the textfile directory for writing if it exists when the unit
+  starts.
+
 ## [0.15.1] - 2026-11-28: While failed over, a rate-limited repair no longer keeps the primary in front
 
 A review of the route-guardian changes in 0.15.0 found two cases where the

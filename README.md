@@ -79,8 +79,10 @@ documentation, and all of them can be tuned.
 | NetworkManager + `nmcli` | any | for event-driven monitor; polling-only mode works without NM |
 | `iproute2` (`ip`) | any | route manipulation |
 | `iputils` (`ping`) | any | connectivity scoring |
-| `bind9-utils` (`dig`) | any | DNS scoring |
+| `bind9-dnsutils` (`dig`) | any | DNS scoring |
 | `curl` | any | HTTP scoring |
+| `bc` | any | latency and quality arithmetic; without it the metrics collector discards every WAN-quality sample |
+| `jq` | any | DNS-over-HTTPS check (`DNS_TEST_METHOD=doh`, the default) and Web-UI manual actions |
 | Python | 3.10+ | metrics collector + LM1200 quota provider only |
 | `sqlite3` | any | metrics history DB; optional if you only want Prometheus |
 

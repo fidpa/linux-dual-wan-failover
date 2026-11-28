@@ -323,11 +323,11 @@ update_interface_counters() {
         # Left as-is deliberately: making the window genuinely survive a dip
         # would *loosen* failback gating, which is the wrong direction.
         if [[ $last_primary_recovery_time -gt 0 ]] && [[ $eth0_score -lt $STABILITY_RESET_THRESHOLD ]]; then
-            log_warning "PRIMARY stability window reset (eth0=$eth0_score < STABILITY_RESET_THRESHOLD=$STABILITY_RESET_THRESHOLD, was stable since $(date -d "@$last_primary_recovery_time" '+%H:%M:%S'))"
+            log_warning "PRIMARY stability window reset (${PRIMARY_IFACE}=$eth0_score < STABILITY_RESET_THRESHOLD=$STABILITY_RESET_THRESHOLD, was stable since $(date -d "@$last_primary_recovery_time" '+%H:%M:%S'))"
             last_primary_recovery_time=0
         fi
 
-        log_debug "Primary degraded: eth0=$eth0_score (consecutive failures: ${consecutive_failures[$PRIMARY_IFACE]}/$FAILURE_THRESHOLD, reset_warning=$([[ $eth0_score -lt $STABILITY_RESET_THRESHOLD ]] && echo yes || echo no))"
+        log_debug "Primary degraded: ${PRIMARY_IFACE}=$eth0_score (consecutive failures: ${consecutive_failures[$PRIMARY_IFACE]}/$FAILURE_THRESHOLD, reset_warning=$([[ $eth0_score -lt $STABILITY_RESET_THRESHOLD ]] && echo yes || echo no))"
     else
         # Primary is healthy
         consecutive_failures[$PRIMARY_IFACE]=0
@@ -337,10 +337,10 @@ update_interface_counters() {
         # v4.3.1: Track stability window start (when counter goes 0→1 after degradation)
         if [[ $prev_recoveries -eq 0 ]]; then
             last_primary_recovery_time=$(date +%s)
-            log_info "PRIMARY stability window started (eth0=$eth0_score, recovery from degradation)"
+            log_info "PRIMARY stability window started (${PRIMARY_IFACE}=$eth0_score, recovery from degradation)"
         fi
 
-        log_debug "Primary healthy: eth0=$eth0_score (consecutive recoveries: ${consecutive_recoveries[$PRIMARY_IFACE]}/$RECOVERY_THRESHOLD)"
+        log_debug "Primary healthy: ${PRIMARY_IFACE}=$eth0_score (consecutive recoveries: ${consecutive_recoveries[$PRIMARY_IFACE]}/$RECOVERY_THRESHOLD)"
     fi
 
     # Update BACKUP interface counters (for diagnostics)
@@ -511,7 +511,7 @@ is_emergency_failback_needed() {
 
     # Safety gate: primary must be healthy enough to take over
     if [[ $eth0_score -lt $EMERGENCY_FAILBACK_MIN_PRIMARY_SCORE ]]; then
-        log_debug "Emergency failback blocked: primary too weak (eth0=$eth0_score < $EMERGENCY_FAILBACK_MIN_PRIMARY_SCORE)"
+        log_debug "Emergency failback blocked: primary too weak (${PRIMARY_IFACE}=$eth0_score < $EMERGENCY_FAILBACK_MIN_PRIMARY_SCORE)"
         return 1
     fi
 
@@ -597,7 +597,7 @@ is_failback_needed() {
             elapsed_remaining_min=$(( (time_on_backup % 3600) / 60 ))
             send_notification \
                 "WARNUNG: System seit ${elapsed_hours}h${elapsed_remaining_min}m auf LTE-Backup!
-eth0: $eth0_score/100, lte0: $lte0_score/100
+${PRIMARY_IFACE}: $eth0_score/100, ${BACKUP_IFACE}: $lte0_score/100
 LTE-Datenvolumen wird verbraucht (50GB Limit).
 Failback-Status: Warte auf Stability-Requirements." \
                 "warning"
@@ -619,11 +619,11 @@ Failback-Status: Warte auf Stability-Requirements." \
         elapsed_min=$((stable_duration / 60))
         local remaining_min
         remaining_min=$((remaining / 60))
-        log_info "Failback suppressed by MIN_STABLE_DURATION: eth0 stable for ${elapsed_min}min, need ${remaining_min}min more ($((MIN_STABLE_DURATION / 60))min continuous stability required)"
+        log_info "Failback suppressed by MIN_STABLE_DURATION: ${PRIMARY_IFACE} stable for ${elapsed_min}min, need ${remaining_min}min more ($((MIN_STABLE_DURATION / 60))min continuous stability required)"
         return 1
     fi
 
-    log_info "Stability requirements met: ${time_on_backup}s on backup (>= ${MIN_BACKUP_TIME}s), ${stable_duration}s eth0 stable (>= ${MIN_STABLE_DURATION}s)"
+    log_info "Stability requirements met: ${time_on_backup}s on backup (>= ${MIN_BACKUP_TIME}s), ${stable_duration}s ${PRIMARY_IFACE} stable (>= ${MIN_STABLE_DURATION}s)"
 
     # v4.7.0: Prefer primary after stability requirements met
     # Rationale: After MIN_BACKUP_TIME on backup + MIN_STABLE_DURATION
@@ -637,11 +637,11 @@ Failback-Status: Warte auf Stability-Requirements." \
     # >90 while only being reachable with <60. Behavior unchanged.
     local min_failback_score="${MIN_FAILBACK_SCORE:-60}"
     if [[ $eth0_score -ge $min_failback_score ]]; then
-        log_info "PREFER PRIMARY: eth0=${eth0_score} >= ${min_failback_score} after stability period (${time_on_backup}s on backup, ${stable_duration}s stable) — triggering failback"
+        log_info "PREFER PRIMARY: ${PRIMARY_IFACE}=${eth0_score} >= ${min_failback_score} after stability period (${time_on_backup}s on backup, ${stable_duration}s stable) — triggering failback"
         return 0
     fi
 
-    log_debug "Failback not warranted: eth0=$eth0_score < MIN_FAILBACK_SCORE=$min_failback_score despite stability"
+    log_debug "Failback not warranted: ${PRIMARY_IFACE}=$eth0_score < MIN_FAILBACK_SCORE=$min_failback_score despite stability"
     return 1
 }
 
@@ -654,7 +654,7 @@ process_instant_failover_request() {
     local lte0_score
     lte0_score=$(calculate_interface_score "$BACKUP_IFACE")  # FIX: Use calculate_interface_score (fresh) instead of get_connection_score (cached)
 
-    log_info "Processing instant failover request: eth0=$eth0_score (fresh), lte0=$lte0_score (fresh)"
+    log_info "Processing instant failover request: ${PRIMARY_IFACE}=$eth0_score (fresh), ${BACKUP_IFACE}=$lte0_score (fresh)"
 
     # v4.1.7 FIX #2: Improved decision matrix with edge cases
     #
@@ -666,7 +666,7 @@ process_instant_failover_request() {
 
     # Edge Case 1: Both interfaces critically degraded - alert and maintain current
     if [[ $eth0_score -le $BOTH_DEGRADED_THRESHOLD ]] && [[ $lte0_score -le $BOTH_DEGRADED_THRESHOLD ]]; then
-        log_warning "Both interfaces degraded during instant event (eth0=$eth0_score, lte0=$lte0_score) - maintaining current WAN"
+        log_warning "Both interfaces degraded during instant event (${PRIMARY_IFACE}=$eth0_score, ${BACKUP_IFACE}=$lte0_score) - maintaining current WAN"
         handle_both_interfaces_degraded "$eth0_score" "$lte0_score"
         return 0
     fi
@@ -682,13 +682,13 @@ process_instant_failover_request() {
 
     # Edge Case 2: Primary critical (≤50) AND backup is BETTER (even marginally)
     if [[ $eth0_score -le 50 ]] && [[ $lte0_score -gt $eth0_score ]]; then
-        log_warning "Critical primary failure (eth0=$eth0_score ≤50, lte0=$lte0_score > eth0) - failover to backup"
+        log_warning "Critical primary failure (${PRIMARY_IFACE}=$eth0_score ≤50, ${BACKUP_IFACE}=$lte0_score > ${PRIMARY_IFACE}) - failover to backup"
         perform_failover "$PRIMARY_IFACE" "$BACKUP_IFACE" "instant_event"
     # Standard: Backup significantly better
     elif [[ $lte0_score -gt $eth0_score ]] && [[ $lte0_score -gt 50 ]]; then
         perform_failover "$PRIMARY_IFACE" "$BACKUP_IFACE" "instant_event"
     else
-        log_warning "Instant failover ignored: backup not better (eth0=$eth0_score, lte0=$lte0_score)"
+        log_warning "Instant failover ignored: backup not better (${PRIMARY_IFACE}=$eth0_score, ${BACKUP_IFACE}=$lte0_score)"
     fi
 }
 
@@ -799,7 +799,7 @@ refresh_interface_scores() {
 
 # Handle both interfaces down scenario (v4.1.1 #5)
 handle_both_interfaces_down() {
-    log_critical "BOTH INTERFACES DOWN (eth0=0, lte0=0) - entering degraded mode, maintaining current WAN"
+    log_critical "BOTH INTERFACES DOWN (${PRIMARY_IFACE}=0, ${BACKUP_IFACE}=0) - entering degraded mode, maintaining current WAN"
 
     # Mark state
     both_interfaces_down=1
@@ -818,7 +818,7 @@ handle_both_interfaces_degraded() {
     local eth0_score="$1"
     local lte0_score="$2"
 
-    log_critical "BOTH INTERFACES DEGRADED: eth0=$eth0_score, lte0=$lte0_score (threshold=$BOTH_DEGRADED_THRESHOLD)"
+    log_critical "BOTH INTERFACES DEGRADED: ${PRIMARY_IFACE}=$eth0_score, ${BACKUP_IFACE}=$lte0_score (threshold=$BOTH_DEGRADED_THRESHOLD)"
 
     # Mark state
     both_interfaces_down=1
@@ -836,8 +836,8 @@ handle_both_interfaces_degraded() {
         # Send notification via common.sh (includes Mattermost if configured)
         send_notification \
             "FAILOVER ALERT: Beide WAN-Interfaces degraded!
-eth0: $eth0_score/100
-lte0: $lte0_score/100
+${PRIMARY_IFACE}: $eth0_score/100
+${BACKUP_IFACE}: $lte0_score/100
 System bleibt auf aktuellem WAN ($current_wan).
 Threshold: $BOTH_DEGRADED_THRESHOLD" \
             "critical"
@@ -984,7 +984,7 @@ Status: nft list table inet ldwf_quota_block" \
 
         # v4.6.0: Log FAILOVER only AFTER successful route change (reduce log noise)
         # Stamp FAILOVER_EVENT_ID into the file log (greppable across services).
-        log_info_structured "FAILOVER: $from_interface → $to_interface | reason=$reason | scores=(eth0=$eth0_score, lte0=$lte0_score) | counters=(failures=$(get_consecutive_failures "$PRIMARY_IFACE"), recoveries=$(get_consecutive_recoveries "$PRIMARY_IFACE")) | delta=$((lte0_score - eth0_score))" \
+        log_info_structured "FAILOVER: $from_interface → $to_interface | reason=$reason | scores=(${PRIMARY_IFACE}=$eth0_score, ${BACKUP_IFACE}=$lte0_score) | counters=(failures=$(get_consecutive_failures "$PRIMARY_IFACE"), recoveries=$(get_consecutive_recoveries "$PRIMARY_IFACE")) | delta=$((lte0_score - eth0_score))" \
             "FAILOVER_EVENT_ID=${FAILOVER_EVENT_ID:-unknown}" \
             "REASON=$reason" "FROM_INTERFACE=$from_interface" "TO_INTERFACE=$to_interface"
 
@@ -1143,7 +1143,7 @@ Score logic bypassed (anti-stall)" \
         return 0
     elif (( both_interfaces_down == 1 )); then
         # v4.2.0 ARCHITECTURE REVIEW FIX #2: Recovery from both-down state with stabilization period
-        log_info "Recovering from both-down state: eth0=$eth0_score, lte0=$lte0_score"
+        log_info "Recovering from both-down state: ${PRIMARY_IFACE}=$eth0_score, ${BACKUP_IFACE}=$lte0_score"
 
         # Check if stabilization period has elapsed
         local last_degraded
@@ -1174,14 +1174,14 @@ Score logic bypassed (anti-stall)" \
     # Decision tree (clear priority, v4.1.1 #3)
     # v4.1.2 FIX #2: Emergency bypass only applies to FAILOVER (primary→backup), NOT failback
     if is_emergency_failover_needed "$eth0_score" "$lte0_score"; then
-        log_warning "EMERGENCY: eth0 score critical ($eth0_score < $EMERGENCY_THRESHOLD), lte0 available ($lte0_score)"
+        log_warning "EMERGENCY: ${PRIMARY_IFACE} score critical ($eth0_score < $EMERGENCY_THRESHOLD), ${BACKUP_IFACE} available ($lte0_score)"
         perform_failover "$PRIMARY_IFACE" "$BACKUP_IFACE" "emergency"
     # v4.5.1: Severely degraded primary (bypasses MIN_QUALITY_DELTA)
     elif is_severely_degraded_failover_needed "$eth0_score" "$lte0_score"; then
-        log_warning "SEVERELY DEGRADED: eth0=$eth0_score ≤30 with $(get_consecutive_failures "$PRIMARY_IFACE") failures - forcing failover (bypass MIN_QUALITY_DELTA)"
+        log_warning "SEVERELY DEGRADED: ${PRIMARY_IFACE}=$eth0_score ≤30 with $(get_consecutive_failures "$PRIMARY_IFACE") failures - forcing failover (bypass MIN_QUALITY_DELTA)"
         perform_failover "$PRIMARY_IFACE" "$BACKUP_IFACE" "severely_degraded"
     elif is_standard_failover_needed "$eth0_score" "$lte0_score"; then
-        log_info "Failover triggered: eth0=$eth0_score, lte0=$lte0_score (delta >20, $(get_consecutive_failures "$PRIMARY_IFACE") consecutive failures)"
+        log_info "Failover triggered: ${PRIMARY_IFACE}=$eth0_score, ${BACKUP_IFACE}=$lte0_score (delta >20, $(get_consecutive_failures "$PRIMARY_IFACE") consecutive failures)"
         perform_failover "$PRIMARY_IFACE" "$BACKUP_IFACE" "score_based"
     elif is_emergency_failback_needed "$eth0_score" "$lte0_score"; then
         # Backup is UP but end-to-end unusable.
@@ -1200,10 +1200,10 @@ Score logic bypassed (anti-stall)" \
         if [[ $_time_since_last_fo -lt $ANTI_FLAPPING_DELAY ]]; then
             log_warning "EMERGENCY FAILBACK deferred: ANTI_FLAPPING_DELAY active (${_time_since_last_fo}s of ${ANTI_FLAPPING_DELAY}s elapsed) — not updating cooldown state"
         else
-            log_warning "EMERGENCY FAILBACK: $BACKUP_IFACE end-to-end degraded (DNS slow), eth0=$eth0_score ready — triggering failback"
+            log_warning "EMERGENCY FAILBACK: $BACKUP_IFACE end-to-end degraded (DNS slow), ${PRIMARY_IFACE}=$eth0_score ready — triggering failback"
             send_notification \
 "EMERGENCY FAILBACK — $BACKUP_IFACE end-to-end degraded
-eth0=$eth0_score  |  lte0=$lte0_score
+${PRIMARY_IFACE}=$eth0_score  |  ${BACKUP_IFACE}=$lte0_score
 DNS response on $BACKUP_IFACE exceeded ${EMERGENCY_FAILBACK_DNS_THRESHOLD_MS}ms for ${EMERGENCY_FAILBACK_DEGRADED_CHECKS} checks.
 Stability requirements (MIN_BACKUP_TIME/MIN_STABLE_DURATION) bypassed." \
                 "warning" || true
@@ -1217,12 +1217,12 @@ Stability requirements (MIN_BACKUP_TIME/MIN_STABLE_DURATION) bypassed." \
             fi
         fi
     elif is_failback_needed "$eth0_score" "$lte0_score"; then
-        log_info "Failback triggered: eth0 recovered and stable (eth0=$eth0_score > lte0=$lte0_score+20, $(get_consecutive_recoveries "$PRIMARY_IFACE") consecutive successes)"
+        log_info "Failback triggered: ${PRIMARY_IFACE} recovered and stable (${PRIMARY_IFACE}=$eth0_score > ${BACKUP_IFACE}=$lte0_score+20, $(get_consecutive_recoveries "$PRIMARY_IFACE") consecutive successes)"
         # v4.1.2: Failback uses "failback" reason (NOT "emergency") to enforce anti-flapping
         perform_failover "$BACKUP_IFACE" "$PRIMARY_IFACE" "failback"
     else
         # v4.1.1 #7 + v4.1.3 FIX: Changed to log_info (was log_debug - invisible in production!)
-        log_info "No failover: eth0=$eth0_score lte0=$lte0_score | failures=$(get_consecutive_failures "$PRIMARY_IFACE")/$FAILURE_THRESHOLD | recoveries=$(get_consecutive_recoveries "$PRIMARY_IFACE")/$RECOVERY_THRESHOLD | current_wan=$current_wan"
+        log_info "No failover: ${PRIMARY_IFACE}=$eth0_score ${BACKUP_IFACE}=$lte0_score | failures=$(get_consecutive_failures "$PRIMARY_IFACE")/$FAILURE_THRESHOLD | recoveries=$(get_consecutive_recoveries "$PRIMARY_IFACE")/$RECOVERY_THRESHOLD | current_wan=$current_wan"
     fi
 
     return 0
@@ -1398,7 +1398,7 @@ main() {
         lte0_score=$(get_connection_score "$BACKUP_IFACE")
 
         # v4.1.3 FIX: Changed to log_info (monitoring visibility in production)
-        log_info "Check #$iteration: eth0=$eth0_score, lte0=$lte0_score, wan=$current_wan"
+        log_info "Check #$iteration: ${PRIMARY_IFACE}=$eth0_score, ${BACKUP_IFACE}=$lte0_score, wan=$current_wan"
 
         # Export metrics every METRICS_EXPORT_INTERVAL seconds
         local current_time

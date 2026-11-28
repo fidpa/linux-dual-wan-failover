@@ -12,6 +12,9 @@ exactly what gets placed where, or who need to install on a distro the script do
   also works in polling-only mode without NM; a link that drops is then
   caught by the scoring loop instead of the link-down event.
 - Python 3.10+ for the metrics collector and the LM1200 quota provider.
+- `ping`, `dig`, `curl`, `bc` and `jq` for the scoring and the WAN-quality
+  probe (on Debian: `iputils-ping bind9-dnsutils curl bc jq`). `install.sh`
+  warns about each one it does not find.
 - Root (for installing systemd units, writing to `/usr/local/lib`,
   manipulating `ip route`).
 

@@ -7,17 +7,30 @@ analysis, under
 `/var/lib/linux-dual-wan-failover/failover-metrics-collector/`.
 
 The collector runs as the system user `linux-dual-wan-failover`, and its unit
-opens the textfile directory for writing only if it exists
-(`ReadWritePaths=-…`). The directory itself must be writable for that user,
-for example:
+opens the textfile directory for writing only if it exists when the unit
+starts (`ReadWritePaths=-…`); under `ProtectSystem=strict` the collector
+cannot create it itself. `install.sh` creates a missing directory as
+`root:linux-dual-wan-failover` with mode `2775`, the same as:
 
 ```bash
 sudo install -d -m 2775 -g linux-dual-wan-failover /var/lib/node_exporter/textfile_collector
 ```
 
+An existing directory, for example node_exporter's own, keeps its owner and
+mode. If the collector cannot write to it, `install.sh` prints a warning;
+give the group `linux-dual-wan-failover` write access to it then. After the
+directory appears, restart `failover-metrics-collector` so its unit picks it
+up.
+
 Without it the textfiles are missing; the orchestrator then scores without
 the end-to-end penalty from `wan_quality.prom`, and the emergency failback,
-which reads its DNS values from there, does not trigger.
+which reads its DNS values from there, does not trigger. The collector logs
+this once at startup (`Cannot write to /var/lib/node_exporter/textfile_collector`)
+and skips the export until the directory is writable.
+
+`wan_quality.prom` also needs `bc`: without it `test_wan_quality()` prints
+an empty `overall_score`, the collector rejects the sample, and no file is
+written. `install.sh` warns when `bc` or another runtime command is missing.
 
 | File | Written by | Contents |
 |------|-----------|----------|

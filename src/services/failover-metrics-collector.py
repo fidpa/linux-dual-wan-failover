@@ -93,6 +93,13 @@ CONFIG_FILE = Path(
     os.getenv("FAILOVER_CONFIG", "/etc/linux-dual-wan-failover/failover.conf")
 )
 
+# node_exporter textfile directory (fixed path, the unit's ReadWritePaths=).
+# failover-monitor reads wan_quality.prom from here for its end-to-end penalty
+# and the emergency failback. The unit cannot create it under
+# ProtectSystem=strict; install.sh does.
+PROM_TEXTFILE_DIR = Path("/var/lib/node_exporter/textfile_collector")
+_textfile_dir_warned = False
+
 
 def _read_config_value(key: str, default: str) -> str:
     """
@@ -144,6 +151,38 @@ def _warn_if_config_unreadable() -> bool:
         )
         return True
     return False
+
+
+def _writable_textfile_dir() -> Path | None:
+    """
+    Return PROM_TEXTFILE_DIR if this process can write to it, else None.
+
+    The first miss logs one warning, later misses stay silent until the
+    directory becomes writable again (which under systemd needs a restart).
+    Without wan_quality.prom failover-monitor scores without the end-to-end
+    penalty and never triggers the emergency failback.
+    """
+    global _textfile_dir_warned
+    if os.access(PROM_TEXTFILE_DIR, os.W_OK | os.X_OK):
+        if _textfile_dir_warned:
+            logger.info(
+                "Prometheus textfile directory %s is writable again", PROM_TEXTFILE_DIR
+            )
+            _textfile_dir_warned = False
+        return PROM_TEXTFILE_DIR
+    if not _textfile_dir_warned:
+        logger.warning(
+            "Cannot write to %s as uid %d (%s): no Prometheus textfiles, so "
+            "failover-monitor scores without the end-to-end penalty and the "
+            "emergency failback stays off. Re-run install.sh, which creates the "
+            "directory, then restart failover-metrics-collector "
+            "(see docs/reference/metrics.md).",
+            PROM_TEXTFILE_DIR,
+            os.getuid(),
+            "missing" if not PROM_TEXTFILE_DIR.exists() else "not writable",
+        )
+        _textfile_dir_warned = True
+    return None
 
 
 PRIMARY_IFACE = os.getenv("PRIMARY_IFACE") or _read_config_value(
@@ -1086,11 +1125,11 @@ class FailoverMetricsCollector:
         Raises:
             OSError: If Prometheus textfile directory unwritable (logged)
         """
-        try:
-            # Prometheus textfile collector directory
-            prom_dir = Path("/var/lib/node_exporter/textfile_collector")
-            prom_dir.mkdir(parents=True, exist_ok=True)
+        prom_dir = _writable_textfile_dir()
+        if prom_dir is None:
+            return
 
+        try:
             prom_file = prom_dir / "failover_duration.prom"
             tmp_file = prom_file.with_suffix(".tmp")
 
@@ -1355,11 +1394,11 @@ class FailoverMetricsCollector:
         """
         if not quality_data:
             return
+        prom_dir = _writable_textfile_dir()
+        if prom_dir is None:
+            return
 
         try:
-            prom_dir = Path("/var/lib/node_exporter/textfile_collector")
-            prom_dir.mkdir(parents=True, exist_ok=True)
-
             prom_file = prom_dir / "wan_quality.prom"
             tmp_file = prom_file.with_suffix(".tmp")
 
@@ -1604,9 +1643,11 @@ class FailoverMetricsCollector:
         """
         if not dns_data:
             return
+        prom_dir = _writable_textfile_dir()
+        if prom_dir is None:
+            return
 
         try:
-            prom_dir = Path("/var/lib/node_exporter/textfile_collector")
             prom_file = prom_dir / "dns_performance.prom"
             tmp_file = prom_file.with_suffix(".tmp")
 
@@ -1714,6 +1755,7 @@ class FailoverMetricsCollector:
         signal.signal(signal.SIGTERM, self._graceful_shutdown)
 
         _warn_if_config_unreadable()
+        _writable_textfile_dir()
 
         logger.info("Starting Failover Metrics Collector v2.2.0")
         logger.info("Collection interval: %s seconds", COLLECTION_INTERVAL)

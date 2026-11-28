@@ -55,6 +55,21 @@ while (( $# > 0 )); do
     shift
 done
 
+# The services do not stop when one of these is missing; the scores and the
+# WAN-quality probe degrade instead (without bc the collector discards every
+# sample). Warn, do not fail: the install itself does not need them.
+RUNTIME_COMMANDS=(ip ping dig curl bc jq python3)
+
+warn_missing_commands() {
+    local cmd missing=()
+    for cmd in "${RUNTIME_COMMANDS[@]}"; do
+        command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+    done
+    if (( ${#missing[@]} > 0 )); then
+        echo "WARNING: not found: ${missing[*]}. Scoring and the WAN-quality probe need them, see the Requirements in README.md." >&2
+    fi
+}
+
 require_root() {
     if [[ $EUID -ne 0 ]]; then
         echo "install.sh must be run as root (paths under /usr/local, /etc, /etc/systemd)" >&2
@@ -163,6 +178,31 @@ ensure_config_readable_by_collector() {
         echo "Made ${conf} readable for the metrics collector: ${before} -> $(stat -c '%U:%G %a' "$conf")"
     else
         echo "WARNING: the metrics collector cannot read ${conf} (${before}); it will measure the default interfaces." >&2
+    fi
+}
+
+# The metrics collector writes wan_quality.prom into the node_exporter textfile
+# directory, and failover-monitor reads it for the end-to-end penalty and the
+# emergency failback. The collector's unit cannot create the directory
+# (ProtectSystem=strict), so it is created here when missing. An existing
+# directory (node_exporter's own) keeps its owner and mode; if the collector
+# cannot write to it, say so. The path is fixed: the collector and its unit
+# (ReadWritePaths=) use the same one.
+TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector
+
+ensure_textfile_dir() {
+    if [[ ! -d "$TEXTFILE_DIR" ]]; then
+        [[ -d "$(dirname "$TEXTFILE_DIR")" ]] || install -d -m 755 "$(dirname "$TEXTFILE_DIR")"
+        install -d -m 2775 -o root -g linux-dual-wan-failover "$TEXTFILE_DIR"
+        echo "Created ${TEXTFILE_DIR} for the metrics collector's Prometheus textfiles."
+        return 0
+    fi
+    if ! command -v runuser >/dev/null 2>&1; then
+        echo "NOTE: runuser not found, cannot check that the metrics collector can write to ${TEXTFILE_DIR}."
+        return 0
+    fi
+    if ! runuser -u linux-dual-wan-failover -- test -w "$TEXTFILE_DIR" -a -x "$TEXTFILE_DIR" 2>/dev/null; then
+        echo "WARNING: the metrics collector cannot write to ${TEXTFILE_DIR} ($(stat -c '%U:%G %a' "$TEXTFILE_DIR")); without wan_quality.prom failover-monitor scores without the end-to-end penalty and the emergency failback stays off. See docs/reference/metrics.md." >&2
     fi
 }
 
@@ -325,10 +365,12 @@ EOF
 main() {
     require_root
     echo "Installing linux-dual-wan-failover into ${LIB_DIR} ..."
+    warn_missing_commands
     install_libs
     install_alerting_plugins
     install_quota_template
     ensure_collector_user
+    ensure_textfile_dir
     install_systemd_units
     install_logrotate
     install_config
