@@ -1062,9 +1062,10 @@ _rg_route_metric() {
     echo "${metric:-0}"
 }
 
-# True while a failover marker younger than 60 s exists. Side-effect free, so
-# it may run inside the route-lock region, unlike _failover_lock_active, which
-# alerts (and forks) on a stale marker.
+# True while a failover marker younger than 60 s exists. No side effect, no
+# alert and no background fork (the $(…) end before the release), so it may run
+# inside the route-lock region. _failover_lock_active may not: on a stale marker
+# it alerts, which starts the plugin delivery with '&', and removes the marker.
 _failover_marker_fresh() {
     local content ts
     content=$(cat /run/failover-in-progress.lock 2>/dev/null) || return 1
@@ -1095,7 +1096,8 @@ cleanup_interface_duplicate_routes() {
         return 0
     fi
 
-    # From here to the release nothing forks (see ROUTE_LOCK_FD). A failover
+    # From here to the release nothing forks into the background (see
+    # ROUTE_LOCK_FD). A failover
     # may have run while we waited for the lock: its marker pauses us, and
     # state and routes are read only now because they may have changed.
     if _failover_marker_fresh; then
@@ -1104,24 +1106,29 @@ cleanup_interface_duplicate_routes() {
         return 0
     fi
 
-    local expected_metric
+    local expected_metric known_gw
     if [[ "$interface" == "$DSL_INTERFACE" ]]; then
         expected_metric=$(get_expected_primary_metric)
+        known_gw="$DSL_GATEWAY"
     else
         expected_metric="${BACKUP_METRIC:-200}"
+        known_gw="$LTE_GATEWAY"
     fi
     routes=$(_rg_default_routes "$interface")
 
-    # Keep the first route with the expected metric (the one the kernel
-    # prefers); a second one with the same metric via another gateway is a
-    # duplicate too.
+    # Of several routes with the expected metric keep the one via the known
+    # gateway, else the first (the one the kernel prefers). monitor_default_routes
+    # checks for the known gateway; keeping another one would cost a repair and
+    # set the repair rate limit.
     local route metric gateway keep=""
     while IFS= read -r route; do
         [[ -n "$route" ]] || continue
-        if [[ "$(_rg_route_metric "$route")" == "$expected_metric" ]]; then
+        [[ "$(_rg_route_metric "$route")" == "$expected_metric" ]] || continue
+        if [[ -n "$known_gw" && "$(awk '{print $3}' <<< "$route")" == "$known_gw" ]]; then
             keep="$route"
             break
         fi
+        [[ -n "$keep" ]] || keep="$route"
     done <<< "$routes"
 
     if [[ -z "$keep" ]]; then
@@ -1476,6 +1483,45 @@ _failover_lock_active() {
     return 1
 }
 
+# While failed over (primary expected at the demoted metric), remove primary
+# default routes with a metric below BACKUP_METRIC, without adding one. For the
+# case that the repair is rate-limited: a leftover metric-50 route (emergency
+# restore, reconnect) would otherwise keep the failed primary in front of the
+# backup until the limit expires. State and marker are read again under the
+# lock; if a failback ran while waiting, the 50 is right and stays.
+_rg_drop_primary_routes_ahead_of_backup() {
+    local backup_metric="${BACKUP_METRIC:-200}"
+
+    if ! _acquire_route_lock; then
+        log_message "INFO" "DSL" "Route lock busy - primary route ahead of the backup stays until the next cycle"
+        return 0
+    fi
+    if _failover_marker_fresh || [[ "$(get_expected_primary_metric)" -le "$backup_metric" ]]; then
+        _release_route_lock
+        return 0
+    fi
+
+    local route metric gateway removed=""
+    while IFS= read -r route; do
+        [[ -n "$route" ]] || continue
+        metric=$(_rg_route_metric "$route")
+        [[ "$metric" -lt "$backup_metric" ]] || continue
+        gateway=$(awk '{print $3}' <<< "$route")
+        if ip -4 route del default via "$gateway" dev "$DSL_INTERFACE" metric "$metric" 2>/dev/null; then
+            removed+="${removed:+, }via $gateway metric $metric"
+        fi
+    done <<< "$(_rg_default_routes "$DSL_INTERFACE")"
+
+    _release_route_lock
+
+    if [[ -n "$removed" ]]; then
+        log_message "WARNING" "DSL" "Failed over, repair rate-limited: removed primary route(s) ahead of the backup ($removed), re-add in the next allowed cycle"
+    else
+        log_message "INFO" "DSL" "Primary repair deferred to a later cycle (rate limit) - no primary route ahead of the backup"
+    fi
+    return 0
+}
+
 # Main monitoring function for default routes (v1.6 compatible)
 # Lockfile check lives in _failover_lock_active(), called cycle-wide from
 # comprehensive_route_health_check().
@@ -1498,9 +1544,15 @@ monitor_default_routes() {
             rg_alert "DSL_ROUTE_MISSING" "🔴 DSL (eth0/WAN) route needs repair" "Expected metric: $expected_metric, Interface: $DSL_INTERFACE"
             # Rate limit first: checked inside add_missing_route only, it came
             # after the delete below and left the primary with no default
-            # route at all until the limit expired.
+            # route at all until the limit expired. While failed over, though,
+            # no primary route may stay in front of the backup:
+            # _rg_drop_primary_routes_ahead_of_backup removes those without a re-add.
             if _repair_rate_limited "$DSL_INTERFACE"; then
-                log_message "INFO" "DSL" "Primary repair deferred to a later cycle (rate limit) - routes left unchanged"
+                if [[ "$expected_metric" -gt "${BACKUP_METRIC:-200}" ]]; then
+                    _rg_drop_primary_routes_ahead_of_backup
+                else
+                    log_message "INFO" "DSL" "Primary repair deferred to a later cycle (rate limit) - routes left unchanged"
+                fi
             # Only repair if gateway is reachable
             elif test_gateway_reachable "$DSL_GATEWAY" "$DSL_INTERFACE"; then
                 # Delete and re-add must sit in ONE lock region. Otherwise the

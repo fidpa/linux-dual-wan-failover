@@ -5,6 +5,36 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.1] - 2026-11-28: While failed over, a rate-limited repair no longer keeps the primary in front
+
+A review of the route-guardian changes in 0.15.0 found two cases where the
+new rules chose wrongly. Both are reproduced in unit tests that fail against
+0.15.0 and pass now.
+
+### Fixed
+
+- **While failed over, a primary route ahead of the backup is removed even
+  when the repair is rate-limited.** 0.15.0 moved the rate-limit check in
+  `monitor_default_routes` in front of the delete, so a rate-limited repair
+  left every primary route alone. That is right in normal operation, where
+  deleting would leave the primary without a default route. While failed
+  over it is not: a leftover primary route with metric 50 (from an emergency
+  restore, or a reconnect after a failed `nmcli connection modify`) stayed in
+  front of the backup (`BACKUP_METRIC`, 200) until the 60 s limit expired.
+  0.14.0 deleted it in this case. The new `_rg_drop_primary_routes_ahead_of_backup`
+  removes primary routes with a metric below `BACKUP_METRIC` without adding
+  one; the regular repair adds the demoted route in the next allowed pass.
+  It reads the state and the failover marker again under the route lock, so
+  a failback that ran in the meantime keeps its metric-50 route.
+
+- **Of two routes with the expected metric, the one via the known gateway
+  stays.** `cleanup_interface_duplicate_routes` kept the first one. When a
+  route via another gateway came first, the route via `DSL_GATEWAY` was
+  deleted, and `monitor_default_routes` replaced it in the same pass, which
+  also set the repair rate limit. Now the route via `DSL_GATEWAY` (or
+  `LTE_GATEWAY` for the backup) is kept, else the first one with the expected
+  metric.
+
 ## [0.15.0] - 2026-11-28: Gateways are found without configuration, and a failover keeps the demoted primary route
 
 An install on a Raspberry Pi 5 with an iPhone hotspot as the backup WAN

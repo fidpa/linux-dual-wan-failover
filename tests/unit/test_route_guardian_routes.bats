@@ -189,6 +189,19 @@ _set_routes() { printf '%s\n' "$@" > "$ROUTES"; }
     [ "$output" = "default via 192.168.178.1 dev eth0 metric 50" ]
 }
 
+@test "duplicates: at equal metric the route via the known gateway stays" {
+    # v0.15.0 kept the first one; the repair then replaced it and set the
+    # repair rate limit.
+    DSL_GATEWAY="192.168.178.1"
+    _set_routes "default via 192.168.178.99 dev eth0 metric 50" \
+                "default via 192.168.178.1 dev eth0 metric 50"
+
+    cleanup_interface_duplicate_routes eth0
+
+    run cat "$ROUTES"
+    [ "$output" = "default via 192.168.178.1 dev eth0 metric 50" ]
+}
+
 @test "duplicates: expected metric is read after the lock is taken" {
     # A failover completes while the cleanup waits for the lock.
     _acquire_route_lock() { EXPECTED_PRIMARY=500; echo "lock" >> "$EVENTS"; }
@@ -336,6 +349,48 @@ _primary_repair_setup() {
 
     run cat "$ROUTES"
     [ "$output" = "default via 192.168.178.1 dev eth0 metric 500" ]
+}
+
+@test "repair: failed over and rate-limited, a primary route ahead of the backup is removed" {
+    # v0.15.0 left the 50 in place until the limit expired: the failed primary
+    # stayed in front of the backup (200).
+    _primary_repair_setup
+    EXPECTED_PRIMARY=500
+    _set_routes "default via 192.168.178.1 dev eth0 metric 50" \
+                "default via 172.20.10.1 dev wlan0 metric 200"
+    touch "$(_repair_marker eth0)"
+
+    monitor_default_routes
+
+    run cat "$ROUTES"
+    [ "$output" = "default via 172.20.10.1 dev wlan0 metric 200" ]
+}
+
+@test "repair: failed over and rate-limited, a primary route behind the backup stays" {
+    _primary_repair_setup
+    EXPECTED_PRIMARY=500
+    _set_routes "default via 192.168.178.1 dev eth0 metric 300" \
+                "default via 172.20.10.1 dev wlan0 metric 200"
+    touch "$(_repair_marker eth0)"
+
+    monitor_default_routes
+
+    run cat "$ROUTES"
+    [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "repair: a failback while waiting for the lock keeps the primary route" {
+    _primary_repair_setup
+    EXPECTED_PRIMARY=500
+    # The failback completes while the guardian waits for the lock.
+    _acquire_route_lock() { EXPECTED_PRIMARY=50; echo "lock" >> "$EVENTS"; }
+    _set_routes "default via 192.168.178.1 dev eth0 metric 50"
+    touch "$(_repair_marker eth0)"
+
+    monitor_default_routes
+
+    run cat "$ROUTES"
+    [ "$output" = "default via 192.168.178.1 dev eth0 metric 50" ]
 }
 
 @test "repair: without rate limit the primary gets the expected metric" {
