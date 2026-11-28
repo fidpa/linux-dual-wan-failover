@@ -431,7 +431,10 @@ _swap_primary_metric() {
     else
         # Emergency: restore with original metric to avoid total connectivity loss
         log "ERROR" "Failed to add route with metric $to_metric, restoring metric $from_metric"
-        ip route add default via "$current_gw" dev "$iface" metric "$from_metric" 2>/dev/null || true
+        ip route replace default via "$current_gw" dev "$iface" metric "$from_metric" 2>/dev/null || true
+        # NetworkManager back as well: Step 1 already moved the profile and the
+        # running connection to the target metric.
+        nm_set_property "$nm_conn" "$iface" ipv4.route-metric "$from_metric" || true
         return 1
     fi
 }

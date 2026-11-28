@@ -5,6 +5,53 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.4] - 2026-11-28: route-guardian notices when NetworkManager runs the primary at another metric
+
+A review of the 0.15.3 changes, ported to an internal install of this code,
+found that nothing detects the condition behind #6 once it exists:
+`check_networkmanager_configuration` and `init_routing_state` compare only
+the profile (`nmcli connection show`), never the connection NetworkManager is
+running. On that install the profile of the primary said 50 and the running
+connection 500, read over D-Bus, and a restart of failover-monitor did not
+change it. 0.15.3 keeps both in step on every swap, but a running connection
+that differs anyway (one activated between the profile change and
+`nmcli device modify`, or a `nmcli device modify` that failed with the
+warning) stayed unnoticed until the next swap. The same review found that a
+failed swap reset only the kernel route.
+
+### Fixed
+
+- **route-guardian sets the running connection when NetworkManager's DHCP
+  route shows the wrong metric.** The new `_rg_sync_running_primary_metric` in
+  `src/services/route-guardian.sh` runs at the start of each check cycle,
+  before the duplicate cleanup that may delete the route it looks at. A
+  `proto dhcp` default route on the primary is NetworkManager's own and
+  carries the running connection's metric; when that differs from the metric
+  the state expects (50, or 500 while failed over), the guardian calls
+  `nm_set_property` under the route lock, after reading the state and the
+  failover marker again. Reproduced with NetworkManager 1.52: with the running
+  connection left at 50 while failed over, the next lease renewal put
+  `proto dhcp metric 50` back, the guardian applied 500, and NetworkManager
+  moved its route to 500 itself. It tries once per pair of metrics, so a
+  `nmcli device modify` that keeps failing is logged once, not every cycle.
+  The check needs NetworkManager's route to be present. A differing running
+  connection is therefore found when NetworkManager next re-adds its route
+  and fixed within that check cycle (10 s by default); until then it has no
+  effect on routing.
+
+- **A failed metric swap puts NetworkManager back as well.** When
+  `ip route replace` fails, `_swap_primary_metric` in `src/lib/routing.sh`
+  restores the kernel route at the old metric and now also sets the profile
+  and the running connection back with `nm_set_property`. Until now both
+  stayed at the new metric. The restore itself uses `ip route replace` instead
+  of `ip route add`.
+
+### Changed
+
+- `nm_set_property` in `src/lib/nm-apply.sh` reads the active connection's id
+  and UUID with one `nmcli -g GENERAL.CONNECTION,GENERAL.CON-UUID device show`
+  instead of two calls.
+
 ## [0.15.3] - 2026-11-28: While failed over, NetworkManager no longer puts the primary back in front
 
 Two reports from a Raspberry Pi 5 with Debian 13, NetworkManager 1.52 and an

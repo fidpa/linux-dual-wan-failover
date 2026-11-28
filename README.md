@@ -145,6 +145,8 @@ Four cooperating systemd services:
   duplicates it finds in that same pass, unless a failover is in progress. Of
   several default routes on one interface it keeps the one whose metric the
   current state expects: on the primary 50 normally and 500 while failed over.
+  When NetworkManager's own DHCP route on the primary shows another metric, it
+  also sets the expected one on the connection NetworkManager is running.
 - **`failover-metrics-collector`** writes Prometheus textfile output for
   Grafana plus a SQLite event log you can query after an incident.
 

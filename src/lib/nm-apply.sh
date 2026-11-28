@@ -33,10 +33,13 @@ nm_set_property() {
 
     nmcli connection modify "$conn" "$prop" "$value" 2>/dev/null || return 1
 
-    # The configured name may be the connection's id or its UUID.
-    local active_id active_uuid
-    active_id=$(LC_ALL=C nmcli -g GENERAL.CONNECTION device show "$iface" 2>/dev/null | head -1) || active_id=""
-    active_uuid=$(LC_ALL=C nmcli -g GENERAL.CON-UUID device show "$iface" 2>/dev/null | head -1) || active_uuid=""
+    # The configured name may be the connection's id or its UUID. One line
+    # each; both lines are empty when nothing is active on the device.
+    local active_id="" active_uuid=""
+    {
+        IFS= read -r active_id
+        IFS= read -r active_uuid
+    } <<< "$(LC_ALL=C nmcli -g GENERAL.CONNECTION,GENERAL.CON-UUID device show "$iface" 2>/dev/null)"
     if [[ -z "$active_id" || ( "$conn" != "$active_id" && "$conn" != "$active_uuid" ) ]]; then
         log "DEBUG" "$conn is not active on $iface (active: ${active_id:-none}), $prop=$value applies on activation"
         return 0

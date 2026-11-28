@@ -1492,6 +1492,55 @@ _failover_lock_active() {
     return 1
 }
 
+# Bring the primary's running NetworkManager connection to the metric the state
+# expects. `nmcli connection show` reports only the profile; the running
+# connection keeps the metric it was activated with until something applies a
+# new one (failover-monitor's swap does, via nm_set_property). If it differs, as
+# after an activation that raced a swap or a failed `nmcli device modify`,
+# NetworkManager re-adds its DHCP route at that metric on every renewal, and at
+# 50 while failed over that route is in front of the backup. The route is the
+# visible trace: a `proto dhcp` default route on the primary with another
+# metric than expected. Runs before the duplicate cleanup, which may delete
+# that route. One attempt per observed pair of metrics, so a device modify that
+# keeps failing is not retried every cycle. State and marker are read again
+# under the lock, like _rg_drop_primary_routes_ahead_of_backup.
+_rg_running_metric_attempt=""
+
+_rg_sync_running_primary_metric() {
+    local nm_route nm_metric expected
+    nm_route=$(ip -4 route show default dev "$DSL_INTERFACE" proto dhcp 2>/dev/null | head -1)
+    if [[ -z "$nm_route" ]]; then
+        return 0
+    fi
+    nm_metric=$(_rg_route_metric "$nm_route")
+    expected=$(get_expected_primary_metric)
+    if [[ "$nm_metric" == "$expected" ]]; then
+        _rg_running_metric_attempt=""
+        return 0
+    fi
+    [[ "$_rg_running_metric_attempt" != "${nm_metric}:${expected}" ]] || return 0
+
+    if ! _acquire_route_lock; then
+        log_message "INFO" "NETMGR" "Route lock busy - running metric of $WAN_PRIMARY_CONNECTION checked again next cycle"
+        return 0
+    fi
+    if _failover_marker_fresh || [[ "$(get_expected_primary_metric)" != "$expected" ]]; then
+        _release_route_lock
+        return 0
+    fi
+    _rg_running_metric_attempt="${nm_metric}:${expected}"
+    local rc=0
+    nm_set_property "$WAN_PRIMARY_CONNECTION" "$DSL_INTERFACE" ipv4.route-metric "$expected" || rc=$?
+    _release_route_lock
+
+    if [[ $rc -eq 0 ]]; then
+        log_message "WARNING" "NETMGR" "NetworkManager's DHCP route on $DSL_INTERFACE had metric $nm_metric, expected $expected: applied $expected to $WAN_PRIMARY_CONNECTION"
+    else
+        log_message "ERROR" "NETMGR" "NetworkManager's DHCP route on $DSL_INTERFACE has metric $nm_metric, expected $expected, and $WAN_PRIMARY_CONNECTION could not be changed"
+    fi
+    return 0
+}
+
 # While failed over (primary expected at the demoted metric), remove primary
 # default routes with a metric below BACKUP_METRIC, without adding one. For the
 # case that the repair is rate-limited: a leftover metric-50 route (emergency
@@ -1697,6 +1746,9 @@ comprehensive_route_health_check() {
     log_message "INFO" "HEALTH" "Starting comprehensive route health check"
 
     _rg_refresh_gateways
+
+    # Before the duplicate cleanup, which may delete the route it looks at.
+    _rg_sync_running_primary_metric
 
     # 1. Check default routes (v1.6 compatibility)
     # v2.2 NEW: Check for duplicate routes on same interface

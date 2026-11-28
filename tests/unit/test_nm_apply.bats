@@ -39,8 +39,10 @@ nmcli() {
             printf 'nmcli %s\n' "$*" >> "$CALLS"
             return "$MOCK_DEV_RC"
             ;;
-        *"GENERAL.CONNECTION device show"*) printf '%s\n' "$MOCK_ACTIVE_ID" ;;
-        *"GENERAL.CON-UUID device show"*) printf '%s\n' "$MOCK_ACTIVE_UUID" ;;
+        *"GENERAL.CONNECTION,GENERAL.CON-UUID device show"*)
+            # Two lines, both empty when nothing is active (NetworkManager 1.52).
+            printf '%s\n%s\n' "$MOCK_ACTIVE_ID" "$MOCK_ACTIVE_UUID"
+            ;;
         *) return 0 ;;
     esac
 }
@@ -113,8 +115,14 @@ ip() {
             ;;
         "route del default dev "*" metric "*)
             local m="${args##* }"
-            grep -q " metric ${m}\$" "$ROUTES" || return 2
-            sed -i "/ metric ${m}\$/d" "$ROUTES"
+            if [[ "$m" == 0 ]]; then
+                # The kernel's metric 0 is a route printed without a metric field.
+                grep -qv ' metric [0-9]*$' "$ROUTES" || return 2
+                sed -i '/ metric [0-9]*$/!d' "$ROUTES"
+            else
+                grep -q " metric ${m}\$" "$ROUTES" || return 2
+                sed -i "/ metric ${m}\$/d" "$ROUTES"
+            fi
             ;;
         "route del default dev "*)
             local first
@@ -128,6 +136,7 @@ ip() {
             ;;
         "route replace default via "*)
             local m="${args##* }"
+            [[ "$m" != "${MOCK_REPLACE_FAIL_METRIC:-}" ]] || return 2
             sed -i "/ metric ${m}\$/d" "$ROUTES"
             echo "default via ${args#route replace default via }" >> "$ROUTES"
             ;;
@@ -137,7 +146,7 @@ ip() {
 
 cat() {
     if [[ "$1" == /sys/class/net/*/carrier ]]; then
-        echo 1
+        echo "${MOCK_CARRIER:-1}"
     else
         command cat "$@"
     fi
@@ -170,6 +179,43 @@ load_swap() {
     ! grep -q 'restoring metric' "$CALLS"
     ! grep -q ' metric 50$' "$ROUTES"
     [ "$(grep -c ' metric 500$' "$ROUTES")" -eq 1 ]
+}
+
+@test "swap: a primary route without a metric field is removed" {
+    load_swap
+    export PRIMARY_IFACE=eth0 PRIMARY_NM_CONNECTION=WAN-Primary
+    printf '%s\n' "default via 198.51.100.1 dev eth0 proto static" \
+        "default via 198.51.100.1 dev eth0 metric 50" > "$ROUTES"
+    run _swap_primary_metric 50 500
+    [ "$status" -eq 0 ]
+    run cat "$ROUTES"
+    [ "$output" = "default via 198.51.100.1 dev eth0 metric 500" ]
+}
+
+@test "swap: without carrier only NetworkManager changes and the primary's routes go" {
+    load_swap
+    export PRIMARY_IFACE=eth0 PRIMARY_NM_CONNECTION=WAN-Primary
+    export MOCK_CARRIER=0
+    echo "default via 198.51.100.1 dev eth0 metric 50" > "$ROUTES"
+    run _swap_primary_metric 50 500
+    [ "$status" -eq 0 ]
+    grep -qx 'nmcli connection modify WAN-Primary ipv4.route-metric 500' "$CALLS"
+    [ ! -s "$ROUTES" ]
+    ! grep -q 'route replace' "$CALLS"
+}
+
+@test "swap: a failed swap puts NetworkManager back to the old metric too" {
+    load_swap
+    export PRIMARY_IFACE=eth0 PRIMARY_NM_CONNECTION=WAN-Primary
+    export MOCK_REPLACE_FAIL_METRIC=500
+    echo "default via 198.51.100.1 dev eth0 metric 50" > "$ROUTES"
+    run _swap_primary_metric 50 500
+    [ "$status" -eq 1 ]
+    grep -qx 'default via 198.51.100.1 dev eth0 metric 50' "$ROUTES"
+    # Forward to 500, then back to 50, in profile and running connection.
+    [ "$(grep -c '^nmcli connection modify WAN-Primary ipv4.route-metric' "$CALLS")" -eq 2 ]
+    [ "$(grep '^nmcli connection modify WAN-Primary' "$CALLS" | tail -1)" = 'nmcli connection modify WAN-Primary ipv4.route-metric 50' ]
+    [ "$(grep '^nmcli device modify eth0' "$CALLS" | tail -1)" = 'nmcli device modify eth0 ipv4.route-metric 50' ]
 }
 
 @test "swap: without PRIMARY_NM_CONNECTION the interface name is the connection" {

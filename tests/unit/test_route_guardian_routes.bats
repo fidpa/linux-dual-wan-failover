@@ -102,6 +102,10 @@ ip() {
         "route show")
             cat "$ROUTES"
             ;;
+        "route show default dev "*" proto "*)
+            grep " dev ${a[4]}\( \|$\)" "$ROUTES" | grep " proto ${a[6]}\( \|$\)" | sed "s/ dev ${a[4]}//"
+            return 0
+            ;;
         "route show default dev "*)
             grep " dev ${a[4]}\( \|$\)" "$ROUTES" | sed "s/ dev ${a[4]}//"
             return 0
@@ -400,4 +404,93 @@ _primary_repair_setup() {
 
     run cat "$ROUTES"
     [ "$output" = "default via 192.168.178.1 dev eth0 metric 50" ]
+}
+
+# ---- running NetworkManager connection -------------------------------------------
+#
+# NetworkManager installs its DHCP route from the running connection, which
+# `nmcli connection show` does not report. A `proto dhcp` route on the primary
+# with another metric than the state expects is the visible trace of a running
+# connection that differs from its profile (issue #6).
+
+_running_metric_setup() {
+    nm_set_property() { echo "nm_set_property $*" >> "$EVENTS"; return "${MOCK_NM_RC:-0}"; }
+}
+
+@test "running metric: a DHCP route at 50 while failed over sets the running connection to 500" {
+    _running_metric_setup
+    EXPECTED_PRIMARY=500
+    _set_routes "default via 192.168.178.1 dev eth0 proto dhcp src 192.168.178.50 metric 50" \
+                "default via 192.168.178.1 dev eth0 metric 500"
+
+    run _rg_sync_running_primary_metric
+    [ "$status" -eq 0 ]
+    grep -qx 'nm_set_property eth0 eth0 ipv4.route-metric 500' "$EVENTS"
+    # Under the route lock.
+    [ "$(sed -n '1p' "$EVENTS")" = "lock" ]
+    [ "$(sed -n '3p' "$EVENTS")" = "unlock" ]
+}
+
+@test "running metric: a DHCP route at the expected metric changes nothing" {
+    _running_metric_setup
+    _set_routes "default via 192.168.178.1 dev eth0 proto dhcp src 192.168.178.50 metric 50"
+
+    run _rg_sync_running_primary_metric
+    [ "$status" -eq 0 ]
+    [ ! -s "$EVENTS" ]
+}
+
+@test "running metric: the guardian's own routes are not NetworkManager's" {
+    _running_metric_setup
+    EXPECTED_PRIMARY=500
+    _set_routes "default via 192.168.178.1 dev eth0 metric 50"
+
+    run _rg_sync_running_primary_metric
+    [ "$status" -eq 0 ]
+    [ ! -s "$EVENTS" ]
+}
+
+@test "running metric: one attempt per pair of metrics" {
+    _running_metric_setup
+    EXPECTED_PRIMARY=500
+    MOCK_NM_RC=1
+    _set_routes "default via 192.168.178.1 dev eth0 proto dhcp src 192.168.178.50 metric 50"
+
+    _rg_sync_running_primary_metric
+    _rg_sync_running_primary_metric
+    [ "$(grep -c '^nm_set_property' "$EVENTS")" -eq 1 ]
+
+    # Matching once resets it, the next deviation is tried again.
+    EXPECTED_PRIMARY=50
+    _rg_sync_running_primary_metric
+    EXPECTED_PRIMARY=500
+    _rg_sync_running_primary_metric
+    [ "$(grep -c '^nm_set_property' "$EVENTS")" -eq 2 ]
+}
+
+@test "running metric: a failover marker or a state change under the lock stops it" {
+    _running_metric_setup
+    EXPECTED_PRIMARY=500
+    MARKER_FRESH=true
+    _set_routes "default via 192.168.178.1 dev eth0 proto dhcp src 192.168.178.50 metric 50"
+
+    run _rg_sync_running_primary_metric
+    [ "$status" -eq 0 ]
+    ! grep -q '^nm_set_property' "$EVENTS"
+
+    MARKER_FRESH=false
+    : > "$EVENTS"
+    _acquire_route_lock() { EXPECTED_PRIMARY=50; echo "lock" >> "$EVENTS"; }
+    run _rg_sync_running_primary_metric
+    [ "$status" -eq 0 ]
+    ! grep -q '^nm_set_property' "$EVENTS"
+}
+
+@test "running metric: the check runs before the duplicate cleanup" {
+    local body sync_line cleanup_line
+    body=$(sed -n '/^comprehensive_route_health_check() {/,/^}/p' "${SRC_DIR}/services/route-guardian.sh")
+    sync_line=$(grep -n '^    _rg_sync_running_primary_metric$' <<< "$body" | cut -d: -f1)
+    cleanup_line=$(grep -n 'cleanup_interface_duplicate_routes "\$DSL_INTERFACE"' <<< "$body" | cut -d: -f1)
+    [ -n "$sync_line" ]
+    [ "$sync_line" -lt "$cleanup_line" ]
 }
