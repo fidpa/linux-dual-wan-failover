@@ -44,8 +44,8 @@ written. `install.sh` warns when `bc` or another runtime command is missing.
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `failover_actual_duration_milliseconds` | gauge | `event_type` | Actual failover execution time, measured in Bash. |
-| `failover_actual_duration_seconds` | gauge | `event_type` | Same value in seconds. |
+| `failover_actual_duration_milliseconds` | gauge | `event_type`, `from`, `to` | Duration of `safe_route_change()` in `src/lib/routing.sh`, from its start to the release of the route lock (route backup, metric swap and connectivity check). Written only when the route change went through failover-monitor and the collector saw it within 60 s; otherwise the metric is not written for that event and the database column `actual_failover_duration_ms` is `NULL`. If the value in whole seconds is above 5, the collector sends an alert through the configured alerting backend. |
+| `failover_actual_duration_seconds` | gauge | `event_type`, `from`, `to` | Same value in whole seconds. |
 | `failover_inter_event_seconds` | gauge | `event_type` | Time between consecutive failover events — low values mean flapping. |
 | `failover_last_duration_seconds` | gauge | (none) | Last failover duration of any type. Legacy, kept for existing dashboards. |
 
@@ -149,6 +149,14 @@ SQL
 `timestamp` is stored as a local datetime string (not a Unix epoch), so it is
 read back directly. `event_id` is the failover Correlation-ID — see
 [../how-to/trace-failover.md](../how-to/trace-failover.md).
+
+`reason` is the reason failover-monitor switched for (`score_based`,
+`critical_packet_loss`, `instant_event`, `failback`, `manual_failover_force`
+and so on). It falls back to `Score change: primary=…, backup=…` when the
+route change did not go through failover-monitor, or when the collector saw
+it more than 60 s later. `actual_failover_duration_ms` is the duration of the
+route change (see `failover_actual_duration_milliseconds` above) under the
+same conditions, else `NULL`.
 
 The schema is intentionally simple — one row per failover/failback,
 one row per anomaly (lockfile stale, score-cap-applied, etc.).

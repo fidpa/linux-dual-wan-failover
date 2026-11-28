@@ -1,0 +1,137 @@
+#!/usr/bin/env bats
+# SPDX-License-Identifier: MIT
+#
+# Duration and reason of a failover event. Until v0.15.2 no service wrote
+# last_failover_duration_ms, so actual_failover_duration_ms stayed NULL on
+# every row, and the collector stored "Score change: ..." as the reason
+# whatever failover-monitor had decided (issue #7).
+
+load '../helpers'
+
+setup() {
+    setup_test_env
+    CALLS="$TMPROOT/calls"
+    : > "$CALLS"
+    COLLECTOR="${SRC_DIR}/services/failover-metrics-collector.py"
+}
+
+teardown() {
+    teardown_test_env
+}
+
+# --- safe_route_change() writes the duration -----------------------------------
+
+load_safe_route_change() {
+    eval "$(sed -n '/^safe_route_change() {/,/^}/p' "${SRC_DIR}/lib/routing.sh")"
+    FAILOVER_LOCKFILE_HOLD_SECONDS=30
+    log() { :; }
+    log_info_structured() { :; }
+    _acquire_route_lock() { return 0; }
+    _release_route_lock() { echo "release_route_lock" >> "$CALLS"; }
+    backup_current_routes() { echo "$TMPROOT/backup"; }
+    _create_failover_lockfile() { :; }
+    _release_failover_lockfile() { echo "release_failover_lockfile $1" >> "$CALLS"; }
+    get_gateway_for_interface() { echo "198.51.100.1"; }
+    execute_route_change() { return "${MOCK_EXEC_RC:-0}"; }
+    verify_route_change() { return 0; }
+    rollback_route_change() { :; }
+    save_state() { echo "save_state $1 $2" >> "$CALLS"; }
+}
+
+@test "safe_route_change: a successful change saves its duration in ms" {
+    load_safe_route_change
+    run safe_route_change wlan0 eth0
+    [ "$status" -eq 0 ]
+    grep -qE '^save_state last_failover_duration_ms [0-9]+$' "$CALLS"
+    # After the route lock is released, before the settle window forks.
+    [ "$(sed -n '1p' "$CALLS")" = "release_route_lock" ]
+    [[ "$(sed -n '2p' "$CALLS")" == "save_state last_failover_duration_ms "* ]]
+    [ "$(sed -n '3p' "$CALLS")" = "release_failover_lockfile 30" ]
+}
+
+@test "safe_route_change: a failed change saves no duration" {
+    load_safe_route_change
+    MOCK_EXEC_RC=1
+    run safe_route_change wlan0 eth0
+    [ "$status" -eq 1 ]
+    ! grep -q 'last_failover_duration_ms' "$CALLS"
+}
+
+# --- perform_failover() writes the reason ----------------------------------------
+
+@test "perform_failover: saves the reason before active_wan" {
+    # The collector reads the reason once it sees active_wan change.
+    local body reason_line wan_line
+    body=$(sed -n '/^perform_failover() {/,/^}/p' "${SRC_DIR}/services/failover-monitor.sh")
+    reason_line=$(grep -n 'save_state "last_failover_reason" "\$reason"' <<< "$body" | cut -d: -f1)
+    wan_line=$(grep -n 'save_state "active_wan" "\$to_interface"' <<< "$body" | cut -d: -f1)
+    [ -n "$reason_line" ]
+    [ -n "$wan_line" ]
+    [ "$reason_line" -lt "$wan_line" ]
+}
+
+# --- Collector -------------------------------------------------------------------
+
+# Record one event with the collector, the state files under $TMPROOT/wan-state
+# and the database under $TMPROOT/collector. Python in $1 runs before the event.
+record_event() {
+    mkdir -p "$TMPROOT/wan-state" "$TMPROOT/collector" "$TMPROOT/textfile"
+    run env STATE_DIRECTORY="$TMPROOT/collector" LOGS_DIRECTORY="$LOG_DIR" \
+        FAILOVER_CONFIG="$FAILOVER_CONF_PATH" python3 -I -c '
+import importlib.util, os, sqlite3, sys, time
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("collector", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+state = Path(sys.argv[2])
+mod.LAST_FAILOVER_DURATION_FILE = state / "last_failover_duration_ms"
+mod.LAST_FAILOVER_REASON_FILE = state / "last_failover_reason"
+mod.LAST_FAILOVER_ID_FILE = state / "last_failover_id"
+mod.PROM_TEXTFILE_DIR = Path(sys.argv[3])
+exec(sys.argv[4])
+c = mod.FailoverMetricsCollector()
+c.record_failover_event("failover", "eth0", "wlan0", {}, {"primary_score": 0, "backup_score": 90})
+row = sqlite3.connect(str(mod.SQLITE_FILE)).execute(
+    "SELECT actual_failover_duration_ms, reason FROM failover_events ORDER BY id DESC LIMIT 1").fetchone()
+print("ROW", row[0], "|", row[1])
+' "$COLLECTOR" "$TMPROOT/wan-state" "$TMPROOT/textfile" "$1"
+}
+
+@test "collector: stores the duration and reason failover-monitor wrote" {
+    record_event '
+(state / "last_failover_duration_ms").write_text("213\n")
+(state / "last_failover_reason").write_text("critical_packet_loss\n")
+'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ROW 213 | critical_packet_loss"* ]]
+    grep -q '^failover_actual_duration_milliseconds{event_type="failover",from="eth0",to="wlan0"} 213$' \
+        "$TMPROOT/textfile/failover_duration.prom"
+}
+
+@test "collector: ignores duration and reason older than FAILOVER_STATE_MAX_AGE" {
+    record_event '
+for name, text in (("last_failover_duration_ms", "213"), ("last_failover_reason", "critical_packet_loss")):
+    p = state / name
+    p.write_text(text)
+    old = time.time() - mod.FAILOVER_STATE_MAX_AGE - 5
+    os.utime(p, (old, old))
+'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ROW None | Score change: primary=0, backup=90"* ]]
+}
+
+@test "collector: without state files the row keeps the score fallback" {
+    record_event 'pass'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ROW None | Score change: primary=0, backup=90"* ]]
+}
+
+@test "collector: a non-numeric duration is logged and ignored" {
+    record_event '
+(state / "last_failover_duration_ms").write_text("abc")
+(state / "last_failover_reason").write_text("manual_failover")
+'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Invalid duration value"* ]]
+    [[ "$output" == *"ROW None | manual_failover"* ]]
+}

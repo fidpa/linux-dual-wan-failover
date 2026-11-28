@@ -65,6 +65,17 @@ STATE_PERSISTENCE_FILE = COLLECTOR_STATE_DIR / "metrics_collector_state"
 # failover: grep FAILOVER_EVENT_ID=<id> /var/log/linux-dual-wan-failover/*.log.
 # See src/lib/event-id.sh.
 LAST_FAILOVER_ID_FILE = Path("/run/linux-dual-wan-failover/wan-state/last_failover_id")
+# Written by failover-monitor on each successful route change: the duration of
+# safe_route_change() and the reason perform_failover() was called with. Only
+# used when younger than FAILOVER_STATE_MAX_AGE, so a route change that did not
+# go through failover-monitor does not inherit the values of an earlier one.
+LAST_FAILOVER_DURATION_FILE = Path(
+    "/run/linux-dual-wan-failover/wan-state/last_failover_duration_ms"
+)
+LAST_FAILOVER_REASON_FILE = Path(
+    "/run/linux-dual-wan-failover/wan-state/last_failover_reason"
+)
+FAILOVER_STATE_MAX_AGE = 60  # seconds
 
 # RRD Configuration
 RRD_DIR = COLLECTOR_STATE_DIR / "rrd"
@@ -151,6 +162,20 @@ def _warn_if_config_unreadable() -> bool:
         )
         return True
     return False
+
+
+def _read_fresh_state(path: Path) -> str | None:
+    """
+    Return the stripped content of a state file younger than
+    FAILOVER_STATE_MAX_AGE seconds, else None (also when missing or unreadable).
+    """
+    try:
+        if time.time() - path.stat().st_mtime > FAILOVER_STATE_MAX_AGE:
+            logger.debug("Ignoring %s: older than %ss", path, FAILOVER_STATE_MAX_AGE)
+            return None
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
 
 
 def _writable_textfile_dir() -> Path | None:
@@ -389,41 +414,37 @@ class FailoverMetricsCollector:
 
     def _read_bash_failover_duration(self) -> int | None:
         """
-        Read actual failover duration (milliseconds) measured by Bash script.
+        Read the duration of the last route change in milliseconds.
 
-        The WAN Monitor Bash script writes millisecond-precision failover duration
-        to /run/linux-dual-wan-failover/wan-state/last_failover_duration_ms after each route change.
-        This provides accurate execution time vs. Python-measured inter-event time.
+        safe_route_change() in src/lib/routing.sh measures it and failover-monitor
+        writes it to LAST_FAILOVER_DURATION_FILE on success.
 
         Returns:
-            Failover duration in milliseconds, or None if not available
-
-        Raises:
-            ValueError: If duration file contains non-numeric value (logged, not raised)
-            Exception: If file unreadable (logged, not raised)
+            Duration in milliseconds, or None if the file is missing, older
+            than FAILOVER_STATE_MAX_AGE or not a number.
         """
+        text = _read_fresh_state(LAST_FAILOVER_DURATION_FILE)
+        if text is None:
+            return None
         try:
-            duration_file = Path(
-                "/run/linux-dual-wan-failover/wan-state/last_failover_duration_ms"
+            duration_ms = int(text)
+        except ValueError:
+            logger.warning(
+                "Invalid duration value in %s: %r", LAST_FAILOVER_DURATION_FILE, text
             )
-            if duration_file.exists():
-                with open(duration_file) as f:
-                    duration_ms = int(f.read().strip())
-                    logger.debug(
-                        "Read Bash-measured failover duration: %dms", duration_ms
-                    )
-                    return duration_ms
-            else:
-                logger.debug(
-                    "No Bash failover duration file found (expected for first run)"
-                )
-                return None
-        except ValueError as e:
-            logger.warning("Invalid duration value in %s: %s", duration_file, e)
             return None
-        except OSError as e:
-            logger.warning("Could not read Bash failover duration: %s", e)
-            return None
+        logger.debug("Read Bash-measured failover duration: %dms", duration_ms)
+        return duration_ms
+
+    def _read_failover_reason(self) -> str | None:
+        """
+        Read the reason failover-monitor gave for the last route change.
+
+        Returns:
+            The reason (for example ``critical_packet_loss``), or None if the
+            file is missing, empty or older than FAILOVER_STATE_MAX_AGE.
+        """
+        return _read_fresh_state(LAST_FAILOVER_REASON_FILE) or None
 
     def _check_rrd_available(self) -> bool:
         """
@@ -989,6 +1010,10 @@ class FailoverMetricsCollector:
 
             # Failover Event-ID (Correlation-ID) for the DB-row → service-logs pivot
             event_id = self._read_event_id()
+            reason = self._read_failover_reason() or (
+                f"Score change: primary={current_metrics.get('primary_score', 0)}, "
+                f"backup={current_metrics.get('backup_score', 0)}"
+            )
 
             # Calculate inter-event duration (time between consecutive failover events)
             inter_event_seconds = None
@@ -1062,10 +1087,7 @@ class FailoverMetricsCollector:
                     last_metrics.get("backup_score", 0),
                     primary_latency,
                     backup_latency,
-                    (
-                        f"Score change: primary={current_metrics.get('primary_score', 0)}, "
-                        f"backup={current_metrics.get('backup_score', 0)}"
-                    ),
+                    reason,
                     actual_duration_seconds,
                     actual_duration_ms,
                     inter_event_seconds,

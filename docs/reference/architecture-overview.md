@@ -61,6 +61,8 @@ orchestrator.
 | Score snapshot | `/run/linux-dual-wan-failover/wan-state/connection_metrics` | JSON | failover-monitor | metrics-collector |
 | Pending Event-ID | `/run/linux-dual-wan-failover/wan-state/pending_failover_id` | `<PID>_<TIMESTAMP>` | nmcli-failover-monitor (written **before** USR1, so the trap does no I/O) | failover-monitor (adopts and consumes it) |
 | Last Event-ID | `/run/linux-dual-wan-failover/wan-state/last_failover_id` | `<PID>_<TIMESTAMP>` | routing.sh / nmcli-failover-monitor | metrics-collector (`event_id` DB column) |
+| Last route-change duration | `/run/linux-dual-wan-failover/wan-state/last_failover_duration_ms` | int (ms) | routing.sh `safe_route_change` (on success) | metrics-collector (`actual_failover_duration_ms`, if younger than 60 s) |
+| Last failover reason | `/run/linux-dual-wan-failover/wan-state/last_failover_reason` | word, e.g. `critical_packet_loss` | failover-monitor (before `active_wan`) | metrics-collector (`reason`, if younger than 60 s) |
 | Manual action | `/run/linux-dual-wan-failover/wan-state/manual_action.json` | JSON | failover-web (optional) | failover-monitor (30 s freshness + request-ID dedup) |
 | Quota snapshot | `/var/lib/linux-dual-wan-failover/quota-snapshot.json` | JSON (schema in `plugins/quota-providers/_schema/`) | quota provider | failover-monitor, quota-hard-block |
 | Quota hard block | `/var/lib/linux-dual-wan-failover-quota-block/quota-block.nft` | nftables script; exists = blocked | quota-hard-block (opt-in, timer) | nftables (include), failover-monitor, nmcli-failover-monitor, failover-web |

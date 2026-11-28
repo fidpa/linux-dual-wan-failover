@@ -5,6 +5,98 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.3] - 2026-11-28: While failed over, NetworkManager no longer puts the primary back in front
+
+Two reports from a Raspberry Pi 5 with Debian 13, NetworkManager 1.52 and an
+iPhone hotspot as the backup, both against v0.15.1 (#6 and #7 by
+[@ChristophKomenda](https://github.com/ChristophKomenda)). In #6 a DHCP
+default route on the primary with metric 50 came back four times during one
+three-minute failover and stayed between 0.3 s and 9.6 s each time, in front
+of the backup at metric 200, until route-guardian removed it. During the
+longest one the kernel routed through the primary, whose connectivity had
+just come back, while `active_wan` named the backup and the failback was
+still held back by the stability rules. In #7 every failover and failback row had
+`actual_failover_duration_ms` set to `NULL` and the reason
+`Score change: primary=100, backup=100`, although failover-monitor had logged
+`reason=critical_packet_loss`.
+
+### Fixed
+
+- **A failover now demotes the primary in the connection NetworkManager is
+  running, not only in its profile.** `_swap_primary_metric` in
+  `src/lib/routing.sh` changed the metric with `nmcli connection modify`,
+  which only edits the stored profile. The connection active on the device
+  kept the metric it was activated with, and NetworkManager re-adds its own
+  DHCP route from those settings when it re-commits them, for instance on a
+  lease renewal. Reproduced with NetworkManager 1.52 and a DHCP server with a
+  2-minute lease: after the swap of v0.15.2 the profile said 500, the running
+  connection 50, and the next renewal put `proto dhcp metric 50` back. The new
+  `nm_set_property` in `src/lib/nm-apply.sh` also calls `nmcli device modify`
+  when the connection is the one active on the interface. In the same test
+  NetworkManager then moved its own route to 500 itself (adding the new route
+  before removing the old one, address and lease kept), and two renewals later
+  no metric-50 route had come back. When `nmcli device modify` fails, a
+  warning is logged and the profile still applies from the next activation.
+
+- **The kernel half of the swap no longer collides with NetworkManager's
+  route.** `_swap_primary_metric` deleted every default route on the primary
+  and added its own with `ip route add`. NetworkManager may now already have
+  a route with the target metric, or add one in between, and `ip route add`
+  would fail on it and take the restore branch back to the old metric. The
+  swap now deletes only the routes with another metric and uses
+  `ip route replace`.
+
+- **failover-monitor uses the configured NetworkManager connection.**
+  `routing.sh` read `NM_PRIMARY_CONNECTION`, while the config, the README and
+  `config/failover.conf.example` set `PRIMARY_NM_CONNECTION`. With a
+  connection named other than the interface (the documented `WAN-Primary`, for
+  example), every metric change went to a connection called `eth0` and failed
+  with `Failed to persist metric`, since v0.1.0. `PRIMARY_NM_CONNECTION` now
+  wins; `NM_PRIMARY_CONNECTION` is still read if it is the only one set.
+
+- **route-guardian's NetworkManager repairs reach the running connection.**
+  The metric repair and the `ipv4.never-default=yes` repair on the backup in
+  `check_networkmanager_configuration` go through `nm_set_property` as well,
+  and so does the boot-time metric reset in `init_routing_state`.
+
+- **Failover events record their duration.** No service wrote
+  `/run/linux-dual-wan-failover/wan-state/last_failover_duration_ms`, which
+  the collector reads for `actual_failover_duration_ms` and the
+  `failover_actual_duration_*` metrics. `safe_route_change` now writes the time
+  from its start to the release of the route lock, measured with
+  `EPOCHREALTIME`. On the maintainer's router, where the internal predecessor
+  of this code has written the file since September 2026, 158 recorded
+  switches took between 97 ms and 1484 ms. With the duration present, the
+  collector's existing alert for switches slower than 5 s can fire for the
+  first time.
+
+- **Failover events record failover-monitor's reason.** The reason column
+  held the string `Score change: ...`, built by the collector itself.
+  failover-monitor now writes the reason it switched for to
+  `last_failover_reason` before `active_wan`, and the collector stores it
+  (`score_based`, `critical_packet_loss`, `failback` and so on).
+
+  The collector uses both files only when they are younger than 60 s
+  (`FAILOVER_STATE_MAX_AGE`), so a switch that did not go through
+  failover-monitor does not inherit the values of an earlier one; it then
+  records `NULL` and the `Score change` text as before.
+
+#### Documentation corrected against the code
+
+- `docs/reference/metrics.md` named only the `event_type` label for
+  `failover_actual_duration_*`; the collector also writes `from` and `to`. It
+  now says what the duration covers and when it is missing, and what `reason`
+  holds. `docs/explanation/state-file-ownership.md` and
+  `docs/reference/architecture-overview.md` list the two new state files.
+
+### Upgrade notes
+
+- On an install that already ran failovers, the connection NetworkManager is
+  running may still differ from its profile until the next failover or
+  failback, which sets both. `nmcli device reapply <primary interface>` brings
+  it in line at once; the measurement above used `nmcli device modify`, which
+  takes the same reapply path.
+
 ## [0.15.2] - 2026-11-28: A fresh install writes wan_quality.prom, which the emergency failback depends on
 
 On a Raspberry Pi 5 with Debian 13 and v0.15.1, the metrics collector logged

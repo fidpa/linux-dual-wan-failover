@@ -193,6 +193,13 @@ source "${LIB_DIR}/gateway.sh" || {
     exit 1
 }
 
+# nm_set_property: repairs reach the running connection, not only the profile.
+# shellcheck source=../lib/nm-apply.sh
+source "${LIB_DIR}/nm-apply.sh" || {
+    echo "FATAL: failed to source nm-apply.sh from ${LIB_DIR}" >&2
+    exit 1
+}
+
 # Optional: code-change detection for clean restart on git-pull deployments.
 # shellcheck source=../lib/script-watch.sh
 source "${LIB_DIR}/script-watch.sh" 2>/dev/null || \
@@ -882,7 +889,7 @@ check_networkmanager_configuration() {
                     log_message "INFO" "NETMGR" "Auto-repairing LTE never-default configuration..."
                     backup_networkmanager_connection "$connection"
 
-                    if nmcli connection modify "$connection" ipv4.never-default yes 2>/dev/null; then
+                    if nm_set_property "$connection" "$LTE_INTERFACE" ipv4.never-default yes; then
                         log_message "SUCCESS" "NETMGR" "LTE auto-repair successful: never-default=yes"
                         increment_success_count
                     else
@@ -899,7 +906,9 @@ check_networkmanager_configuration() {
         if [[ -n "$route_metric" && "$route_metric" != "$expected_metric" ]]; then
             log_message "WARNING" "NETMGR" "$connection metric mismatch: $route_metric (expected: $expected_metric, active_wan: $(cat /run/linux-dual-wan-failover/wan-state/active_wan 2>/dev/null))"
             # Auto-repair NM metric to match active_wan state (v3.6.0: was warning-only)
-            if nmcli connection modify "$connection" ipv4.route-metric "$expected_metric" 2>/dev/null; then
+            local nm_iface="$DSL_INTERFACE"
+            [[ "$connection" != "$LTE_CONNECTION" ]] || nm_iface="$LTE_INTERFACE"
+            if nm_set_property "$connection" "$nm_iface" ipv4.route-metric "$expected_metric"; then
                 log_message "SUCCESS" "NETMGR" "Auto-repaired $connection metric: $route_metric -> $expected_metric"
                 rg_alert "ROUTE_METRIC_REPAIRED" "NM metric corrected" "Connection: $connection, Was: $route_metric, Now: $expected_metric"
                 increment_success_count

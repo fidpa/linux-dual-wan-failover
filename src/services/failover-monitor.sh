@@ -1002,6 +1002,10 @@ Status: nft list table inet ldwf_quota_block" \
             current_wan="backup"
         fi
 
+        # The collector stores this as the event's reason. Written before
+        # active_wan, whose change is what makes the collector look.
+        save_state "last_failover_reason" "$reason"
+
         # Save active interface to state file (for failover-metrics-collector)
         save_state "active_wan" "$to_interface"
 

@@ -29,6 +29,15 @@ source "${_routing_self_dir}/gateway.sh" || {
     echo "FATAL: failed to source gateway.sh from ${_routing_self_dir}" >&2
     return 1 2>/dev/null || exit 1
 }
+
+# nm_set_property: NetworkManager settings that also reach the running
+# connection. Required: with the profile alone, NetworkManager puts the
+# primary's DHCP route back at its old metric while failed over.
+# shellcheck source=src/lib/nm-apply.sh
+source "${_routing_self_dir}/nm-apply.sh" || {
+    echo "FATAL: failed to source nm-apply.sh from ${_routing_self_dir}" >&2
+    return 1 2>/dev/null || exit 1
+}
 unset _routing_self_dir
 
 # ============================================================================
@@ -269,6 +278,9 @@ safe_route_change() {
     local new_interface="$1"
     local old_interface="$2"
     local backup_file
+    # Duration for the metrics collector (actual_failover_duration_ms).
+    # EPOCHREALTIME instead of date: no fork inside the route-lock region.
+    local start_us="${EPOCHREALTIME/[.,]/}"
 
     # Stamp the route-change "span" with the Event-ID (lands as
     # [FAILOVER_EVENT_ID=…] in the file log → greppable across services).
@@ -318,6 +330,10 @@ safe_route_change() {
             # backgrounds a 'sleep &' child which would inherit the descriptor and
             # keep the lock for the full 30 s settle window.
             _release_route_lock
+            # Read by the collector when it sees the active_wan change, which
+            # perform_failover writes after this returns.
+            local end_us="${EPOCHREALTIME/[.,]/}"
+            save_state "last_failover_duration_ms" "$(( (end_us - start_us) / 1000 ))" || true
             # Hold the lock through the stabilization window (NM may re-add
             # routes up to ~1s after link events; 30s = 3 guardian cycles).
             _release_failover_lockfile "$FAILOVER_LOCKFILE_HOLD_SECONDS"
@@ -347,7 +363,7 @@ _swap_primary_metric() {
     local to_metric="$2"
     local gateway="${PRIMARY_GATEWAY:-}"
     local iface="${PRIMARY_IFACE:-eth0}"
-    local nm_conn="${NM_PRIMARY_CONNECTION:-eth0}"
+    local nm_conn="${PRIMARY_NM_CONNECTION:-${NM_PRIMARY_CONNECTION:-${PRIMARY_IFACE:-eth0}}}"
 
     # Validate: log if actual metric differs from expected from_metric
     local actual_metric
@@ -356,9 +372,10 @@ _swap_primary_metric() {
         log "WARNING" "Expected metric $from_metric but found $actual_metric on $iface (proceeding anyway)"
     fi
 
-    # Step 1: Persist new metric in NetworkManager (survives DHCP renewals).
-    # Independent of kernel routing state and important for the reconnect path.
-    if ! nmcli connection modify "$nm_conn" ipv4.route-metric "$to_metric" 2>/dev/null; then
+    # Step 1: New metric in NetworkManager, in the profile (reconnect path) and
+    # in the running connection, whose own DHCP route NetworkManager moves to
+    # the new metric. Independent of the kernel routing state.
+    if ! nm_set_property "$nm_conn" "$iface" ipv4.route-metric "$to_metric"; then
         log "WARNING" "Failed to persist metric $to_metric in NetworkManager (non-fatal, route-guardian backstop)"
     fi
 
@@ -395,13 +412,20 @@ _swap_primary_metric() {
         return 1
     fi
 
-    # Delete ALL existing default routes for this interface (any metric)
-    while ip route del default dev "$iface" 2>/dev/null; do
-        :
-    done
+    # Delete the default routes on this interface whose metric differs from the
+    # target; NetworkManager may already have moved its own route there in
+    # Step 1. Then put ours in place with replace, not add: a route that
+    # NetworkManager adds with the same metric in between must not fail the
+    # swap and send it into the restore branch below.
+    local line metric
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        metric=$(grep -oE 'metric [0-9]+' <<< "$line" | awk '{print $2}')
+        [[ "${metric:-0}" != "$to_metric" ]] || continue
+        ip route del default dev "$iface" metric "${metric:-0}" 2>/dev/null || true
+    done <<< "$(ip -4 route show default dev "$iface" 2>/dev/null)"
 
-    # Add with target metric
-    if ip route add default via "$current_gw" dev "$iface" metric "$to_metric" 2>/dev/null; then
+    if ip route replace default via "$current_gw" dev "$iface" metric "$to_metric" 2>/dev/null; then
         log "INFO" "Primary metric swapped: ${actual_metric:-none} -> $to_metric (kernel + NM persisted)"
         return 0
     else
@@ -597,7 +621,7 @@ init_routing_state() {
     # Only reset if active_wan=eth0 AND metric is demoted — this means the session crashed mid-failover.
     # Do NOT reset if active_wan=lte0: metric 500 is correct and intentional in that case.
     local primary_metric_normal="${PRIMARY_METRIC_NORMAL:-50}"
-    local nm_conn="${NM_PRIMARY_CONNECTION:-eth0}"
+    local nm_conn="${PRIMARY_NM_CONNECTION:-${NM_PRIMARY_CONNECTION:-${PRIMARY_IFACE:-eth0}}}"
     local current_nm_metric
     current_nm_metric=$(nmcli -t -f ipv4.route-metric connection show "$nm_conn" 2>/dev/null | cut -d: -f2)
 
@@ -605,7 +629,7 @@ init_routing_state() {
         if [[ "$current_active_interface" != "${BACKUP_IFACE:-lte0}" ]]; then
             # active_wan=eth0 but metric is demoted → anomaly from crashed session, restore
             log "WARNING" "Boot-time metric reset: NM metric is $current_nm_metric (active_wan=$current_active_interface), restoring to $primary_metric_normal"
-            nmcli connection modify "$nm_conn" ipv4.route-metric "$primary_metric_normal" 2>/dev/null || true
+            nm_set_property "$nm_conn" "${PRIMARY_IFACE:-eth0}" ipv4.route-metric "$primary_metric_normal" || true
             current_active_interface="$PRIMARY_IFACE"
             save_state "active_wan" "$PRIMARY_IFACE"
         else
@@ -644,6 +668,6 @@ is_backup_mode() {
 
 # Export functions for use by main script
 export -f safe_route_change
-export -f get_gateway_for_interface find_gateway get_gateway_from_nm _gateway_valid
+export -f get_gateway_for_interface find_gateway get_gateway_from_nm _gateway_valid nm_set_property
 export -f init_routing_state update_wan_state
 export -f get_current_wan_state is_backup_mode
