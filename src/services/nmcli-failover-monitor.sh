@@ -13,7 +13,21 @@
 set -uo pipefail
 export LANG=C  # Consistent locale for nmcli parsing
 
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+readonly SCRIPT_DIR
+
+LIB_DIR="${LIB_DIR:-${SCRIPT_DIR}/../lib}"
+readonly LIB_DIR
+
 # ---- Configuration ----------------------------------------------------------
+# Loaded first, so the defaults below only fill what failover.conf leaves
+# unset (read by bash, not through EnvironmentFile=; see config.sh).
+# shellcheck source=../lib/config.sh
+source "${LIB_DIR}/config.sh" || {
+    echo "FATAL: failed to source config.sh from ${LIB_DIR}" >&2
+    exit 1
+}
+load_failover_config
 
 FAILOVER_SCRIPT="${FAILOVER_SCRIPT:-/usr/local/lib/linux-dual-wan-failover/services/failover-monitor.sh}"
 PRIMARY_IFACE="${PRIMARY_IFACE:-eth0}"
@@ -32,12 +46,6 @@ ROUTE_LOCK_WAIT=5
 
 SCRIPT_NAME="$(basename "$0")"
 export SCRIPT_NAME
-
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-readonly SCRIPT_DIR
-
-LIB_DIR="${LIB_DIR:-${SCRIPT_DIR}/../lib}"
-readonly LIB_DIR
 
 # ---- Library imports --------------------------------------------------------
 
@@ -129,7 +137,7 @@ trigger_instant_failover() {
         "ACTION=failover"
 
     # First try: Signal via PID file (most reliable)
-    local pid_file="/var/run/failover-monitor.pid"
+    local pid_file="/run/failover-monitor.pid"  # written by failover-monitor.sh (PID_FILE)
     if [[ -f "$pid_file" ]]; then
         # Pattern 2: PID file read with fallback
         local failover_pid=""

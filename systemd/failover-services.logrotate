@@ -9,8 +9,9 @@
 # no postrotate signal. With toolkit v3 the files exist only while
 # LOG_TO_FILE=true (the project default); missingok covers the rest.
 #
-# Not listed: failover-metrics-collector.log (the collector rotates it itself,
-# RotatingFileHandler) and the Web-UI logs (systemd/failover-web.logrotate).
+# Not listed: failover-metrics-collector/failover-metrics-collector.log (the
+# collector rotates it itself, RotatingFileHandler) and the Web-UI logs
+# (systemd/failover-web.logrotate).
 
 /var/log/linux-dual-wan-failover/failover.log
 /var/log/linux-dual-wan-failover/nmcli-monitor.log

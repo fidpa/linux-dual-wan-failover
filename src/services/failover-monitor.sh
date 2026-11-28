@@ -33,8 +33,8 @@ readonly PID_FILE="${PID_FILE:-/run/failover-monitor.pid}"
 # the daemon stays the single owner of state.
 #
 # Default paths align with the systemd RuntimeDirectory of failover-monitor.
-# Override RUNTIME_DIR / WAN_STATE_DIR via failover.conf if you renamed
-# either of those directories.
+# Not configurable through failover.conf (see config.sh): route-guardian,
+# the metrics collector and the Web-UI unit have the same paths built in.
 readonly RUNTIME_DIR="${RUNTIME_DIR:-/run/linux-dual-wan-failover}"
 readonly WAN_STATE_DIR="${WAN_STATE_DIR:-${RUNTIME_DIR}/wan-state}"
 readonly MANUAL_ACTION_FILE="${MANUAL_ACTION_FILE:-${WAN_STATE_DIR}/manual_action.json}"
@@ -85,23 +85,11 @@ set -u
 # CONFIGURATION
 # ============================================================================
 
-# Load configuration file if exists
-# v4.6.1 FIX: Correct config path (was failover-monitor.conf, actual file is failover.conf)
-if [[ -f "/etc/linux-dual-wan-failover/failover.conf" ]]; then
-    source "/etc/linux-dual-wan-failover/failover.conf" 2>/dev/null || {
-        log_warning "Failed to load config file, using defaults"
-    }
-fi
-
-# Operator overrides written by the web UI. The base config stays static;
-# UI edits land exclusively in this override file (integer tunables only,
-# root-validated by install-failover-conf). Sourced AFTER the base config
-# so overrides win (bash last-wins).
-if [[ -f "/etc/linux-dual-wan-failover/failover-overrides.conf" ]]; then
-    source "/etc/linux-dual-wan-failover/failover-overrides.conf" 2>/dev/null || {
-        log_warning "Failed to load failover-overrides.conf, using base config values"
-    }
-fi
+# Base config, then the Web-UI override file (integer tunables only, sourced
+# last so overrides win). See config.sh for why this replaces EnvironmentFile=.
+# shellcheck source=../lib/config.sh
+source "${LIB_DIR}/config.sh" || exit 1
+load_failover_config
 
 # Initialize state paths
 init_state_paths
@@ -1315,16 +1303,18 @@ main() {
     echo "$$" > "$PID_FILE"
     chmod 644 "$PID_FILE"  # Allow nmcli-failover-monitor to read for USR1 signal
 
-    # Initialize state directory (defensive check for STATE_FILE)
+    # Initialize state directory (defensive check for STATE_FILE). No chmod:
+    # under systemd this is wan-state/, which the unit's ExecStartPre sets to
+    # 02775 root:wan-state so the Web-UI can drop manual_action.json; a chmod
+    # 755 here would take that group write permission away again.
     if [[ -n "${STATE_FILE:-}" ]]; then
         mkdir -p "$(dirname "$STATE_FILE")" 2>/dev/null || true
-        chmod 755 "$(dirname "$STATE_FILE")" 2>/dev/null || true
     else
         log_warning "STATE_FILE not defined, skipping state directory init"
     fi
 
     # Initialise active_wan state file if missing.
-    # RuntimeDirectory=wan-state clears STATE_FILE on every service restart, so
+    # RuntimeDirectory= clears STATE_FILE on every service restart, so
     # detect the active WAN from the kernel routing table instead of defaulting
     # to "primary",
     # which would disrupt an in-flight failover (metric 500 reset to 50).

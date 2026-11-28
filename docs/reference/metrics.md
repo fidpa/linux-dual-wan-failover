@@ -1,9 +1,23 @@
 # Prometheus metrics
 
 `failover-metrics-collector` writes **three** Prometheus textfiles into the
-node_exporter textfile directory (`/var/lib/node_exporter/textfile_collector/`
-by default, `PROM_TEXTFILE_DIR` to change it). It also maintains a SQLite event
-history for after-the-fact analysis.
+node_exporter textfile directory `/var/lib/node_exporter/textfile_collector/`
+(fixed path). It also maintains a SQLite event history for after-the-fact
+analysis, under
+`/var/lib/linux-dual-wan-failover/failover-metrics-collector/`.
+
+The collector runs as the system user `linux-dual-wan-failover`, and its unit
+opens the textfile directory for writing only if it exists
+(`ReadWritePaths=-…`). The directory itself must be writable for that user,
+for example:
+
+```bash
+sudo install -d -m 2775 -g linux-dual-wan-failover /var/lib/node_exporter/textfile_collector
+```
+
+Without it the textfiles are missing; the orchestrator then scores without
+the end-to-end penalty from `wan_quality.prom`, and the emergency failback,
+which reads its DNS values from there, does not trigger.
 
 | File | Written by | Contents |
 |------|-----------|----------|

@@ -237,7 +237,11 @@ fi
 # (Unused DEFAULT_CHECK_INTERVAL/_FAILURE_THRESHOLD/_RECOVERY_THRESHOLD/
 # _LOG_FILE constants removed — values were stale 2025 numbers and the real
 # defaults live in the monitor service; only the state dir is consumed here.)
-readonly DEFAULT_STATE_DIR="/run/wan-state"
+# Shared state lives in the wan-state/ subdirectory of the runtime directory,
+# where route-guardian, the metrics collector and the Web-UI read it (see
+# docs/explanation/state-file-ownership.md). Not configurable through
+# failover.conf (see config.sh); STATE_DIR in the environment still wins.
+readonly DEFAULT_STATE_DIR="${RUNTIME_DIR:-/run/linux-dual-wan-failover}/wan-state"
 
 # State management paths (will be set after config load)
 STATE_FILE=""

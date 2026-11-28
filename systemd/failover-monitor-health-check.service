@@ -2,12 +2,18 @@
 Description=linux-dual-wan-failover — orchestrator health check
 Documentation=https://github.com/fidpa/linux-dual-wan-failover
 After=failover-monitor.service
-Requires=failover-monitor.service
+# No Requires=failover-monitor.service: systemd propagates a restart of a
+# required unit to this one, so a restart issued by this check would kill the
+# check and queue it again, and each new run would restart the orchestrator
+# once more until the start limit leaves it stopped. The script restarts a
+# dead orchestrator on its own.
 
 [Service]
 Type=oneshot
 
-EnvironmentFile=-/etc/linux-dual-wan-failover/failover.conf
+# failover.conf is read by the script itself (src/lib/config.sh), not through
+# EnvironmentFile=: systemd passes shell syntax and trailing comments through
+# verbatim.
 
 # Verifies the orchestrator process is alive AND that its state file
 # was updated within the last HEALTH_CHECK_MAX_AGE seconds. Restarts

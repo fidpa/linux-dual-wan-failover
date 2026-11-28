@@ -111,6 +111,21 @@ install_logrotate() {
     fi
 }
 
+# Static system user for failover-metrics-collector. Not DynamicUser=yes: a
+# random UID cannot enter the root-owned state directory, and systemd would
+# put the database under /var/lib/private, out of the Web-UI's reach.
+ensure_collector_user() {
+    if ! id -u linux-dual-wan-failover >/dev/null 2>&1; then
+        if ! getent group linux-dual-wan-failover >/dev/null; then
+            groupadd --system linux-dual-wan-failover
+        fi
+        useradd --system --no-create-home --home-dir /nonexistent \
+                --shell /usr/sbin/nologin --gid linux-dual-wan-failover \
+                linux-dual-wan-failover
+        echo "Created system user 'linux-dual-wan-failover' (metrics collector)."
+    fi
+}
+
 install_config() {
     install -d -m 755 "${ETC_DIR}"
     if [[ ! -f "${ETC_DIR}/failover.conf" ]]; then
@@ -287,6 +302,7 @@ main() {
     install_libs
     install_alerting_plugins
     install_quota_template
+    ensure_collector_user
     install_systemd_units
     install_logrotate
     install_config

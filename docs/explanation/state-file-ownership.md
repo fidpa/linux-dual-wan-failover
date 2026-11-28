@@ -21,7 +21,7 @@ discipline that doesn't require any locking on the read side.
 
 | File | Writer | Readers |
 |------|--------|---------|
-| `/run/linux-dual-wan-failover/failover-monitor.pid` | `failover-monitor` (on startup) | `nmcli-failover-monitor`, operators |
+| `/run/failover-monitor.pid` | `failover-monitor` (on startup) | `nmcli-failover-monitor`, `failover-monitor-health-check`, operators |
 | `/run/failover-in-progress.lock` | `routing.sh::safe_route_change` (every route change) + `nmcli-failover-monitor` (emergency path) | `route-guardian` (skips its whole check cycle while present) |
 | `/run/failover-route.lock` | held with `flock` by whoever is mutating routes — `routing.sh`, `route-guardian`, `nmcli-failover-monitor` | nobody reads it; the file is a lock, not a message (see below) |
 | `/run/linux-dual-wan-failover/wan-state/active_wan` | `failover-monitor` (after each route change) | `route-guardian`, `failover-metrics-collector` |
@@ -38,16 +38,36 @@ discipline that doesn't require any locking on the read side.
 
 ## These files do not survive a service restart
 
-`RuntimeDirectory=` in the systemd units has no `RuntimeDirectoryPreserve=`,
-so systemd removes `/run/linux-dual-wan-failover/` — including all of
-`wan-state/` — every time a service stops. That is deliberate (no stale
-state after a crash), but it makes one class of bug easy to write:
+`failover-monitor.service` owns `/run/linux-dual-wan-failover/` through
+`RuntimeDirectory=`, without `RuntimeDirectoryPreserve=`, so systemd removes
+it, including all of `wan-state/`, every time the orchestrator stops. That
+is deliberate (no stale state after a crash), but it makes one class of bug
+easy to write (see below).
+
+Only that one unit may declare the directory. systemd removes a
+`RuntimeDirectory=` when *any* unit declaring it stops, even while another
+keeps running: with a second owner, a restart of route-guardian would wipe
+`wan-state/` underneath a running orchestrator. route-guardian therefore has
+no runtime directory, and nmcli-failover-monitor writes into it through
+`ReadWritePaths=`.
+
+The same class of bug:
 
 > The failover lockfile is the one exception: it lives at `/run` root, not
-> inside the `RuntimeDirectory=` tree, precisely so it is shared between four
-> services with different runtime directories. It therefore survives a restart
+> inside the `RuntimeDirectory=` tree, precisely so it is shared between
+> services of which only one owns that tree. It therefore survives a restart
 > and has to be aged out explicitly — which is what the `PID_TIMESTAMP` format
 > and `route-guardian`'s staleness check are for.
+>
+> Writing to `/run` root under `ProtectSystem=strict` works only because the
+> units also set `ProtectKernelTunables=` or `ProtectControlGroups=`. Measured
+> on systemd 252 and 257: with `ProtectSystem=strict` alone `/run` is mounted
+> read-only in the service namespace; either of the two options leaves it
+> writable. Dropping both from a unit that takes the locks or writes
+> `/run/failover-monitor.pid` breaks route changes silently. Moving the files
+> into the runtime directory is no way out either: systemd removes that
+> directory when its unit stops, and a lock file unlinked while held splits
+> the lock in two.
 
 > A reader that defaults a missing timestamp to `0` does not get
 > "no information". It gets **1 January 1970**, and every

@@ -5,6 +5,159 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-11-28: A fresh install runs under its own systemd units
+
+An install of v0.13.0 on a Raspberry Pi 5 with Debian 13 showed that the
+metrics collector did not start. The core units loaded `failover.conf`
+through systemd's `EnvironmentFile=`, which does not parse shell syntax:
+`LOG_DIR="${LOG_DIR:-/var/log/linux-dual-wan-failover}"` arrived as the
+literal text, the collector built a relative path from it and crashed. The
+same install, repeated in a container with systemd 257 (no network, dummy
+`eth0` and `lte0`, set up with `install.sh`), showed that this was one of
+several faults of the same kind: the units had never run a fresh install end
+to end. Every fix below was measured there against v0.13.0 and again after
+the change. Limits of that test: without internet access a route change ran
+up to its verification step and was rolled back, and the Web-UI application
+itself was not installed (only its unit and tmpfiles fragment).
+
+Reported, with first fixes, by @ChristophKomenda in #1 and #2.
+
+### Fixed
+
+- **The metrics collector starts.** Besides the verbatim `LOG_DIR`, the unit
+  ran with `DynamicUser=yes`: the random UID could not enter
+  `/var/lib/linux-dual-wan-failover` (mode 0750, owned by root) and stopped
+  with `PermissionError` on its RRD directory. The collector now runs as the
+  system user `linux-dual-wan-failover` and keeps its events DB, RRD file and
+  persistence file in its own `StateDirectory=` (`$STATE_DIRECTORY`,
+  `/var/lib/linux-dual-wan-failover/failover-metrics-collector/`), the path
+  `failover-web.service` and `trace-failover.sh` already read. The
+  persistence file used to point into `wan-state/`, which the unit binds
+  read-only.
+
+- **route-guardian pauses between its passes.** Under `EnvironmentFile=`,
+  `ROUTE_GUARDIAN_CHECK_INTERVAL=10  # seconds ...` set the value
+  `10  # seconds ...`. `sleep` rejected it, and the main loop in
+  `src/services/route-guardian.sh` ran without a pause: 38 `invalid time
+  interval` errors in the first 30 s or so after start. The guardian now reads
+  the config with bash before its defaults, so the interval is 10 s again.
+
+- **The orchestrator's state reaches the services that read it.**
+  `route-guardian`, the metrics collector, the Web-UI and the health check
+  read `active_wan` and `connection_metrics` from
+  `/run/linux-dual-wan-failover/wan-state/`. The orchestrator wrote them to
+  `$STATE_DIR`, which was `/var/lib/linux-dual-wan-failover` in the example
+  config, `/run/wan-state` as code default in `src/lib/common.sh` and
+  `src/lib/event-id.sh`, and under `EnvironmentFile=` the literal guard
+  expression, so `save_state` failed. Both defaults now point to the
+  `wan-state/` directory, and the directory keeps its mode 2775 with group
+  `wan-state`, which the Web-UI needs to drop `manual_action.json`.
+
+- **The health-check timer no longer stops the orchestrator for good.**
+  `failover-monitor-health-check.sh` looked for the PID file in the runtime
+  directory, while `failover-monitor.sh` writes `/run/failover-monitor.pid`.
+  Each run therefore restarted the orchestrator, and because the check unit
+  had `Requires=failover-monitor.service`, systemd passed that restart back to
+  the check, which ran again and restarted the orchestrator once more. About
+  one second after a single manual start of the check, systemd hit the
+  orchestrator's start limit and left it stopped. All three users of the PID
+  file now use `/run/failover-monitor.pid`, the check unit orders itself with
+  `After=` only, and the orchestrator unit drops its unused `PIDFile=`. With
+  the fix, three runs over 13 minutes (two of them from the timer) reported
+  `ok` and the orchestrator kept its PID.
+
+- **Restarting route-guardian or nmcli-failover-monitor no longer wipes the
+  orchestrator's state.** Three units declared
+  `RuntimeDirectory=linux-dual-wan-failover`, and systemd removes such a
+  directory when any of its units stops, even while another keeps running. A
+  restart of `route-guardian` removed `wan-state/` underneath the running
+  orchestrator. Only `failover-monitor.service` owns the directory now;
+  `nmcli-failover-monitor.service` writes into it through
+  `ReadWritePaths=-/run/linux-dual-wan-failover`.
+
+- **Log files keep their owner.** systemd hands a `LogsDirectory=`
+  recursively to the user of the unit that starts. `failover-web.service`
+  (user `failover-web`) shared `/var/log/linux-dual-wan-failover` with the
+  root services, so each start of the Web-UI handed every log file to
+  `failover-web`, and the next start of a root service handed them all back to
+  root, the Web-UI's own logs included. The Web-UI unit no longer declares the
+  directory; its tmpfiles fragment creates it (root) and the two Web-UI log
+  files (`failover-web`). The collector logs into its own
+  `LogsDirectory=linux-dual-wan-failover/failover-metrics-collector`.
+
+- **route-guardian starts without a "readonly variable" error.** It declared
+  `LOG_FILE` readonly before `src/lib/common.sh` assigns it while setting up
+  logging.
+
+### Changed
+
+- **The core services read `failover.conf` with bash instead of through
+  `EnvironmentFile=`.** `load_failover_config()` in the new
+  `src/lib/config.sh` sources the base config and then
+  `failover-overrides.conf`. `failover-monitor`, the health check,
+  `route-guardian` and `nmcli-failover-monitor` call it, the collector's bash
+  subshells (WAN quality and alerts) source the file, and the five core units
+  have no `EnvironmentFile=` any more. Operator values such as webhook URLs no
+  longer show up in `/proc/<pid>/environ` of these services.
+  `FAILOVER_CONF_PATH` and `FAILOVER_OVERRIDES_PATH` point it elsewhere.
+
+- **`LOG_DIR`, `STATE_DIR` and `RUNTIME_DIR` are no longer configurable.**
+  Every reader has these paths built in, so a different value only split
+  writers from readers. A line in the config is ignored with a warning in the
+  journal (`... is not configurable, ignoring ...`); a value from the
+  environment still applies, which is what the tests use. The lines are gone
+  from `config/failover.conf.example`.
+
+- **The example configs keep to what bash and `EnvironmentFile=` read the
+  same way.** The quota-provider units still load the file through
+  `EnvironmentFile=`. Both examples now have one literal value per line,
+  comments on their own line, and `DNS_TEST_METHOD=doh` instead of a guard
+  expression. `tests/unit/test_config.bats` checks both files against these
+  rules, together with the shared paths and the unit settings above.
+
+- **The metrics collector runs as its own system user.** `install.sh` creates
+  `linux-dual-wan-failover` (no login, no home), `failover-monitor.service`
+  sets `/var/lib/linux-dual-wan-failover` to mode 0755 so the collector and
+  the Web-UI can reach their subdirectories, and the collector unit opens
+  `/var/lib/node_exporter/textfile_collector` for writing when it exists.
+
+#### Documentation corrected against the code
+
+- `docs/reference/config.md` said the systemd units set the directory
+  variables; none did. It now has a section on the file format.
+- `docs/reference/metrics.md` named a `PROM_TEXTFILE_DIR` override that the
+  collector never read; the textfile path is fixed.
+- `docs/how-to/debug-failover.md` and `docs/reference/architecture-overview.md`
+  gave the PID file as `/run/linux-dual-wan-failover/failover-monitor.pid`.
+- `docs/explanation/state-file-ownership.md` describes who owns the runtime
+  directory, and that the locks under `/run` work only because the units set
+  `ProtectKernelTunables=` or `ProtectControlGroups=`: with
+  `ProtectSystem=strict` alone, `/run` is read-only in the service namespace
+  (measured on systemd 252 and 257).
+
+### Upgrade notes
+
+- **An existing `failover.conf` keeps working without an edit.** Guard
+  expressions and trailing comments are read as intended now. `LOG_DIR`,
+  `STATE_DIR` and `RUNTIME_DIR` lines draw a warning on every start; delete
+  them to silence it. If you run a quota-provider unit, rewrite lines with
+  `${...}` or trailing comments anyway, because that unit still reads the file
+  through `EnvironmentFile=`.
+- **Run `install.sh` again** (with `--with-web-ui` if you use the Web-UI), then
+  restart the services. It creates the collector's user, installs the changed
+  units and reloads systemd; the Web-UI run also re-applies the tmpfiles
+  fragment, which gives the Web-UI log files back to `failover-web`.
+- **Leftovers you can delete:** `/var/lib/private/linux-dual-wan-failover/`
+  and the symlink `/var/lib/linux-dual-wan-failover/metrics` (from
+  `DynamicUser=yes`), and `/var/log/linux-dual-wan-failover/failover-metrics-collector.log`
+  (the collector now logs into `failover-metrics-collector/`). With the
+  v0.13.0 example config the collector did not start, so such an install has
+  no events DB to migrate.
+- **Prometheus textfiles need a writable directory.** The collector writes
+  them as `linux-dual-wan-failover`; see `docs/reference/metrics.md`. Without
+  them the orchestrator scores without the end-to-end penalty from
+  `wan_quality.prom`, and the DNS-based emergency failback does not trigger.
+
 ## [0.13.0] - 2026-11-27: Manual failback no longer waits out the automatic cooldown
 
 After a manual failback the primary WAN link dropped again about a minute
@@ -1672,7 +1825,8 @@ has been running in production since August 2025.
   `ping`.
 - **CI:** shellcheck, bashate, bats, ruff.
 
-[Unreleased]: https://github.com/fidpa/linux-dual-wan-failover/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/fidpa/linux-dual-wan-failover/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/fidpa/linux-dual-wan-failover/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/fidpa/linux-dual-wan-failover/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/fidpa/linux-dual-wan-failover/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/fidpa/linux-dual-wan-failover/compare/v0.10.1...v0.11.0

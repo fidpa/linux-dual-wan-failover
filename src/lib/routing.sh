@@ -53,6 +53,8 @@ readonly FAILOVER_LOCKFILE_HOLD_SECONDS=30  # covers NM DHCP straggler events
 #
 # /run rather than /tmp — the units run with PrivateTmp=yes, where a lock in /tmp
 # would be three separate files in three namespaces and silently useless.
+# Not inside RuntimeDirectory= either: systemd removes that directory whenever
+# its unit stops, and a lock file unlinked while held splits the lock in two.
 readonly ROUTE_LOCK_FILE="/run/failover-route.lock"
 readonly ROUTE_LOCK_FD=201
 readonly ROUTE_LOCK_WAIT=10

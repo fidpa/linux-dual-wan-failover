@@ -15,14 +15,18 @@
 
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+LIB_DIR="${LIB_DIR:-${SCRIPT_DIR}/../lib}"
+
 # Load operator config (best-effort; defaults below cover a stock install).
-if [[ -f /etc/linux-dual-wan-failover/failover.conf ]]; then
-    # shellcheck disable=SC1091
-    source /etc/linux-dual-wan-failover/failover.conf
-fi
+# shellcheck source=../lib/config.sh
+source "${LIB_DIR}/config.sh" && load_failover_config
 
 readonly RUNTIME_DIR="${RUNTIME_DIR:-/run/linux-dual-wan-failover}"
-readonly PID_FILE="${PID_FILE:-${RUNTIME_DIR}/failover-monitor.pid}"
+# The file failover-monitor.sh writes (and nmcli-failover-monitor reads). It
+# must match exactly: a missing PID file restarts the orchestrator on every
+# run (tests/unit/test_config.bats checks the three paths).
+readonly PID_FILE="${PID_FILE:-/run/failover-monitor.pid}"
 readonly METRICS_FILE="${METRICS_FILE:-${RUNTIME_DIR}/wan-state/connection_metrics}"
 readonly HEALTH_CHECK_MAX_AGE="${HEALTH_CHECK_MAX_AGE:-120}"
 readonly SERVICE_NAME="${SERVICE_NAME:-failover-monitor.service}"

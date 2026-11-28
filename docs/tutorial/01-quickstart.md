@@ -53,8 +53,9 @@ sudo ./install.sh
 This:
 - Copies scripts to `/usr/local/lib/linux-dual-wan-failover/`.
 - Copies systemd units to `/etc/systemd/system/`.
-- Creates `/etc/linux-dual-wan-failover/` (config) and
-  `/var/lib/linux-dual-wan-failover/` (state).
+- Creates `/etc/linux-dual-wan-failover/` (config) and the system user
+  `linux-dual-wan-failover` for the metrics collector. systemd creates the
+  state directories on first start.
 - Does **not** start any services yet.
 
 ## 4. Configure
@@ -75,6 +76,11 @@ ALERTING_BACKEND=none                 # set to mattermost/webhook later if you w
 ```
 
 Everything else has working defaults.
+
+Keep to one literal value per line and put comments on their own line: the
+quota-provider units read this file through systemd's `EnvironmentFile=`,
+which takes `${...}` and anything after the value verbatim. Details in
+[the configuration reference](../reference/config.md#file-format).
 
 ## 5. Enable and verify
 

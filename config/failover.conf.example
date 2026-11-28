@@ -6,9 +6,11 @@
 # Variables marked REQUIRED have no sensible defaults; the services will
 # refuse to start without them.
 #
-# Format: shell-style KEY=VALUE. The systemd units load it via
-# `EnvironmentFile=`, so quoting follows systemd-environment rules
-# (single value per line, no inline comments after the value).
+# Format: shell-style KEY=VALUE. The core services read it with bash; the
+# quota-provider units also load it via systemd's `EnvironmentFile=`, which
+# does not parse shell syntax. Keep to what both read the same way: one
+# literal value per line, no inline comments after the value, no `$`,
+# backticks or `export`. Arrays are fine for the bash side only.
 
 # ============================================================================
 # Interfaces (REQUIRED)
@@ -94,14 +96,16 @@ DNS_TEST_DOMAINS=("google.com" "cloudflare.com")
 # active backup with the primary's source IP — return traffic gets dropped
 # by the ISP or never matches the source — and the test reports a 999 ms
 # timeout for a perfectly healthy primary, blocking failback.
-DNS_TEST_METHOD="${DNS_TEST_METHOD:-doh}"
+DNS_TEST_METHOD=doh
 
 # ============================================================================
 # Timing
 # ============================================================================
 
-CHECK_INTERVAL=15                 # seconds between scoring rounds
-ROUTE_GUARDIAN_CHECK_INTERVAL=10  # seconds between route enforcement passes
+# seconds between scoring rounds
+CHECK_INTERVAL=15
+# seconds between route enforcement passes
+ROUTE_GUARDIAN_CHECK_INTERVAL=10
 
 # ============================================================================
 # Hysteresis & anti-flap
@@ -118,16 +122,20 @@ FAILOVER_THRESHOLD_DOWN=60
 # FAILOVER_THRESHOLD_UP=80   # UNUSED — failback via MIN_FAILBACK_SCORE
 # HYSTERESIS_GAP=20          # UNUSED — hysteresis path was dead code, removed
 
-FAILURE_THRESHOLD=5    # CHECK_INTERVAL × FAILURE_THRESHOLD = ~75 s tolerance
-RECOVERY_THRESHOLD=20  # CHECK_INTERVAL × RECOVERY_THRESHOLD = ~5 min stability
+# CHECK_INTERVAL × FAILURE_THRESHOLD = ~75 s tolerance
+FAILURE_THRESHOLD=5
+# CHECK_INTERVAL × RECOVERY_THRESHOLD = ~5 min stability
+RECOVERY_THRESHOLD=20
 
 # Emergency override — score below this triggers immediate failover, ignoring
 # the consecutive-check counter. Use sparingly; lower values are safer.
 EMERGENCY_THRESHOLD=15
 
 # Cooldowns (seconds) prevent ping-pong between primary and backup.
-ANTI_FLAPPING_DELAY=600           # 10 min cooldown for automatic failback (score-based failover has no cooldown)
-EMERGENCY_FAILBACK_COOLDOWN=3600  # 60 min cooldown for emergency failback
+# 10 min cooldown for automatic failback (score-based failover has no cooldown)
+ANTI_FLAPPING_DELAY=600
+# 60 min cooldown for emergency failback
+EMERGENCY_FAILBACK_COOLDOWN=3600
 # Cooldown for manual Web-UI actions (failback, force-failover), used instead of
 # ANTI_FLAPPING_DELAY. The automatic path back to the backup has no cooldown,
 # so a long delay here only locks the operator out of a healthy primary.
@@ -140,10 +148,14 @@ MANUAL_ACTION_COOLDOWN=60
 # every cycle ended exactly at the floor and the system kept returning to a
 # link that was still broken. Raise the floor rather than the DNS threshold —
 # a backup that is merely slow is still carrying traffic.
-EMERGENCY_FAILBACK_DNS_THRESHOLD_MS=800  # backup DNS time above which it counts as degraded
-EMERGENCY_FAILBACK_DEGRADED_CHECKS=6     # consecutive FRESH readings required (see note below)
-EMERGENCY_FAILBACK_MIN_PRIMARY_SCORE=60  # primary must be at least this healthy
-EMERGENCY_FAILBACK_MIN_BACKUP_TIME=1800  # 30 min on backup before the escape hatch opens
+# backup DNS time above which it counts as degraded
+EMERGENCY_FAILBACK_DNS_THRESHOLD_MS=800
+# consecutive FRESH readings required (see note below)
+EMERGENCY_FAILBACK_DEGRADED_CHECKS=6
+# primary must be at least this healthy
+EMERGENCY_FAILBACK_MIN_PRIMARY_SCORE=60
+# 30 min on backup before the escape hatch opens
+EMERGENCY_FAILBACK_MIN_BACKUP_TIME=1800
 #
 # NOTE on DEGRADED_CHECKS: this now counts readings, not rounds. The orchestrator
 # ticks once per CHECK_INTERVAL, but the DNS value it reads is refreshed by
@@ -158,13 +170,16 @@ EMERGENCY_FAILBACK_MIN_BACKUP_TIME=1800  # 30 min on backup before the escape ha
 # Failback gating
 # ============================================================================
 
-MIN_FAILBACK_SCORE=60        # primary must reach this before failback is even considered
-MIN_BACKUP_TIME=3600         # seconds we MUST stay on backup after failover (1 h)
-MIN_STABLE_DURATION=900      # primary must stay healthy for this long (15 min)
-STABILITY_RESET_THRESHOLD=50 # log-only: controls whether the window-reset warning
-                             # is emitted. It does NOT change failback timing — any
-                             # score below FAILOVER_THRESHOLD_DOWN restarts the
-                             # window. Raise MIN_STABLE_DURATION instead.
+# primary must reach this before failback is even considered
+MIN_FAILBACK_SCORE=60
+# seconds we MUST stay on backup after failover (1 h)
+MIN_BACKUP_TIME=3600
+# primary must stay healthy for this long (15 min)
+MIN_STABLE_DURATION=900
+# log-only: controls whether the window-reset warning is emitted. It does NOT
+# change failback timing — any score below FAILOVER_THRESHOLD_DOWN restarts
+# the window. Raise MIN_STABLE_DURATION instead.
+STABILITY_RESET_THRESHOLD=50
 
 # ============================================================================
 # Latency / loss thresholds
@@ -228,9 +243,12 @@ QUOTA_SNAPSHOT_PATH=/var/lib/linux-dual-wan-failover/quota-snapshot.json
 QUOTA_SNAPSHOT_MAX_STALE_SEC=3600
 
 # Score caps per quota tier. The cap takes effect on the BACKUP_IFACE only.
-QUOTA_CAP_TIER_90=40    # ≥90 % of monthly quota → cap to 40
-QUOTA_CAP_TIER_96=10    # ≥96 % → cap to 10
-QUOTA_CAP_TIER_100=0    # ≥100 % → cap to 0 (effectively blocks failover)
+# ≥90 % of monthly quota → cap to 40
+QUOTA_CAP_TIER_90=40
+# ≥96 % → cap to 10
+QUOTA_CAP_TIER_96=10
+# ≥100 % → cap to 0 (effectively blocks failover)
+QUOTA_CAP_TIER_100=0
 
 # Hard block (opt-in). The score caps above only steer the orchestrator: the
 # kernel keeps the backup default route, and when the primary loses carrier it
@@ -262,15 +280,13 @@ QUOTA_BLOCK_NOTIFY_INTERVAL=3600
 HARDWARE_TEMP_BACKEND=none
 
 # ============================================================================
-# Logging / state directories (override only if you know why)
+# Logging
 # ============================================================================
-# Default-guard form (${VAR:-default}): an environment override — e.g. a
-# test harness pointing STATE_DIR at a tmpdir — must not be clobbered by
-# sourcing this file.
-
-LOG_DIR="${LOG_DIR:-/var/log/linux-dual-wan-failover}"
-STATE_DIR="${STATE_DIR:-/var/lib/linux-dual-wan-failover}"
-RUNTIME_DIR="${RUNTIME_DIR:-/run/linux-dual-wan-failover}"
+# The directories are fixed and not set here: logs go to
+# /var/log/linux-dual-wan-failover, shared state to
+# /run/linux-dual-wan-failover/wan-state, where route-guardian, the metrics
+# collector and the Web-UI read it. A LOG_DIR, STATE_DIR or RUNTIME_DIR line
+# from an older config is ignored with a warning in the journal.
 
 # Per-service log files next to the journal (bash-production-toolkit v3.x).
 # Default true, set in src/lib/common.sh. false keeps the journal only; the

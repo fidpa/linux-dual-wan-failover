@@ -15,7 +15,24 @@ set -uo pipefail
 # shellcheck disable=SC2034 # consumed by sourced lib/common.sh logging
 SCRIPT_NAME="route-guardian"
 
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+readonly SCRIPT_DIR
+LIB_DIR="${LIB_DIR:-${SCRIPT_DIR}/../lib}"
+readonly LIB_DIR
+
 # ---- Configuration ----------------------------------------------------------
+# Loaded first, so the defaults below only fill what failover.conf leaves
+# unset. Read by bash rather than through the unit's EnvironmentFile=: systemd
+# keeps trailing comments, so ROUTE_GUARDIAN_CHECK_INTERVAL would arrive as
+# "10  # seconds ...", sleep would reject it and the main loop spin without a
+# pause.
+# shellcheck source=../lib/config.sh
+source "${LIB_DIR}/config.sh" || {
+    echo "FATAL: failed to source config.sh from ${LIB_DIR}" >&2
+    exit 1
+}
+load_failover_config
+
 # All interface/gateway names default to the values from failover.conf or
 # the environment. Hardcoded fallbacks below are the example-config defaults.
 
@@ -35,10 +52,12 @@ readonly CHECK_INTERVAL="${ROUTE_GUARDIAN_CHECK_INTERVAL:-10}"
 # Set during pre-flight, updated by periodic recovery checks
 LTE_AVAILABLE=false  # Assume unavailable until proven otherwise
 
-# Best Practice 2025: Conditional readonly prevents conflicts when common.sh tries to restore caller's LOG_FILE
-# Allows parent scripts to override LOG_FILE via environment, falls back to default if not set
+# Own log file, set before common.sh so its default (failover.log) does not
+# apply. Not readonly: common.sh assigns LOG_FILE while it initialises logging,
+# which would fail with "readonly variable" on every start. An environment
+# value still wins.
 if [[ -z "${LOG_FILE:-}" ]]; then
-    readonly LOG_FILE="/var/log/linux-dual-wan-failover/route-guardian.log"
+    LOG_FILE="/var/log/linux-dual-wan-failover/route-guardian.log"
 fi
 
 # ROUTE_GUARDIAN_STATE_DIR: test hook, the unit's StateDirectory= is this path
@@ -123,11 +142,6 @@ chmod 644 "$LOG_FILE"
 readonly SECRETS_FILE="${FAILOVER_SECRETS_FILE:-}"
 
 # ---- Library imports --------------------------------------------------------
-
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-readonly SCRIPT_DIR
-LIB_DIR="${LIB_DIR:-${SCRIPT_DIR}/../lib}"
-readonly LIB_DIR
 
 # common.sh handles toolkit-aware logging.sh resolution and provides a
 # minimal fallback logger if the toolkit is not installed. It also resolves

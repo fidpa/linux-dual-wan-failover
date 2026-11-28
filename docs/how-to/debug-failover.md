@@ -35,8 +35,9 @@ systemctl is-active failover-monitor nmcli-failover-monitor route-guardian failo
 sudo journalctl -u nmcli-failover-monitor -n 200
 
 # Is the orchestrator's PID still reachable?
-cat /run/linux-dual-wan-failover/failover-monitor.pid
-ps -p "$(cat /run/linux-dual-wan-failover/failover-monitor.pid)" -o pid,cmd
+systemctl show -p MainPID failover-monitor
+cat /run/failover-monitor.pid               # what nmcli-failover-monitor signals
+ps -p "$(cat /run/failover-monitor.pid)" -o pid,cmd
 
 # Is there a stale lockfile blocking route-guardian?
 # (It lives at /run root, not in the per-service RuntimeDirectory tree.)

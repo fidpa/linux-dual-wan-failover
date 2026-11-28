@@ -45,6 +45,11 @@ setup_test_env() {
     export QUOTA_HARD_BLOCK_ALLOW=""
     export QUOTA_HARD_BLOCK_STATE_DIR="$STATE_DIR/quota-block"
 
+    # Never the host's /etc config (load_failover_config in src/lib/config.sh).
+    # Tests that need one write it to these paths.
+    export FAILOVER_CONF_PATH="$TMPROOT/failover.conf"
+    export FAILOVER_OVERRIDES_PATH="$TMPROOT/failover-overrides.conf"
+
     # Disable toolkit lookup so common.sh uses its fallback logger.
     unset TOOLKIT_LIB
 

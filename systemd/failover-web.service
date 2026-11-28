@@ -18,8 +18,11 @@ SupplementaryGroups=wan-state
 WorkingDirectory=/usr/local/lib/linux-dual-wan-failover/web
 StateDirectory=failover-web
 StateDirectoryMode=0750
-LogsDirectory=linux-dual-wan-failover
-LogsDirectoryMode=0755
+# No LogsDirectory=: /var/log/linux-dual-wan-failover belongs to the root
+# services, and systemd hands a LogsDirectory= recursively to the starting
+# unit's user, so declaring it here would flip the owner of every log file on
+# each start. The tmpfiles fragment creates the directory and this unit's two
+# log files (owned by failover-web); ReadWritePaths= below opens them.
 
 # No --access-logfile/--error-logfile: both pointed at the same file as the
 # app's own log handler (double writer from 2 workers, not rotation-safe).

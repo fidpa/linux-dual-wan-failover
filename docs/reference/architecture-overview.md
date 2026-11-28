@@ -54,7 +54,7 @@ orchestrator.
 
 | Primitive | Path | Format | Owner | Reader |
 |-----------|------|--------|-------|--------|
-| Orchestrator PID | `/run/linux-dual-wan-failover/failover-monitor.pid` | int | failover-monitor | nmcli-failover-monitor |
+| Orchestrator PID | `/run/failover-monitor.pid` | int | failover-monitor | nmcli-failover-monitor, health check |
 | Failover marker | `/run/failover-in-progress.lock` | `<PID>_<TIMESTAMP>` | routing.sh `safe_route_change` (every failover/failback) + nmcli-failover-monitor (emergency path) | route-guardian (skips its whole check cycle while present) |
 | Route lock | `/run/failover-route.lock` | empty — held via `flock`, fd 201 | whoever mutates routes: routing.sh (whole transaction), route-guardian and nmcli-failover-monitor (around each `ip route` call) | nobody; contention is the message. Guardian skips its repair when it cannot take it |
 | Active WAN | `/run/linux-dual-wan-failover/wan-state/active_wan` | `eth0` or `lte0` | failover-monitor | route-guardian, metrics-collector |
@@ -113,7 +113,8 @@ fallback ensures the system doesn't end up with zero default routes.
 The orchestrator must run with `CAP_NET_ADMIN`. The metrics collector
 just reads files and writes Prometheus textfile output — it has no need
 for `CAP_NET_ADMIN`, so the metrics collector drops it (`CapabilityBoundingSet=`,
-`AmbientCapabilities=`). It also runs under `DynamicUser=yes`. Splitting
+`AmbientCapabilities=`). It also runs as its own unprivileged system user,
+`linux-dual-wan-failover`, created by `install.sh`. Splitting
 the observability surface from the privileged orchestrator is a defence-in-depth
 move that costs nothing in coupling (the JSON snapshot is the only
 contract).

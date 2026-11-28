@@ -13,14 +13,23 @@ Type=simple
 User=root
 Group=root
 
-EnvironmentFile=-/etc/linux-dual-wan-failover/failover.conf
+# failover.conf is read by the script itself (src/lib/config.sh), not through
+# EnvironmentFile=: systemd passes shell syntax and trailing comments through
+# verbatim.
 
 ExecStart=/usr/local/lib/linux-dual-wan-failover/services/failover-monitor.sh
 
+# Only this unit owns /run/linux-dual-wan-failover. systemd removes a
+# RuntimeDirectory= whenever one of the units declaring it stops, even while
+# another one keeps running, so a second owner would wipe wan-state/
+# underneath the running orchestrator on every restart of its own.
 RuntimeDirectory=linux-dual-wan-failover
 RuntimeDirectoryMode=0755
 StateDirectory=linux-dual-wan-failover
-StateDirectoryMode=0750
+# 0755, not 0750: the metrics collector (own user) and the Web-UI have to pass
+# through this directory to their subdirectories. The subdirectories carry
+# their own modes (route-guardian/ and nmcli-monitor/ stay 0750).
+StateDirectoryMode=0755
 LogsDirectory=linux-dual-wan-failover
 LogsDirectoryMode=0755
 
@@ -36,7 +45,9 @@ ExecStartPre=/bin/mkdir -p /run/linux-dual-wan-failover/wan-state
 ExecStartPre=/bin/chmod 02775 /run/linux-dual-wan-failover/wan-state
 ExecStartPre=+-/bin/chgrp wan-state /run/linux-dual-wan-failover/wan-state
 
-PIDFile=/run/linux-dual-wan-failover/failover-monitor.pid
+# No PIDFile=: with Type=simple systemd tracks the main PID itself
+# (systemctl show -p MainPID). The script writes /run/failover-monitor.pid for
+# nmcli-failover-monitor and the health check.
 
 # Restart=always (not on-failure) so script-watch.sh's exit 0 on code change
 # triggers a clean restart. `systemctl stop` deactivates the unit and breaks

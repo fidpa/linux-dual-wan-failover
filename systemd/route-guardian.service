@@ -12,12 +12,14 @@ User=root
 Group=root
 TimeoutStartSec=60s
 
-EnvironmentFile=-/etc/linux-dual-wan-failover/failover.conf
+# failover.conf is read by the script itself (src/lib/config.sh), not through
+# EnvironmentFile=: systemd passes shell syntax and trailing comments through
+# verbatim.
 
 ExecStart=/usr/local/lib/linux-dual-wan-failover/services/route-guardian.sh monitor
 
-RuntimeDirectory=linux-dual-wan-failover
-RuntimeDirectoryMode=0755
+# No RuntimeDirectory=: failover-monitor.service owns /run/linux-dual-wan-failover
+# (see the note there). The guardian only reads wan-state/active_wan.
 StateDirectory=linux-dual-wan-failover/route-guardian
 StateDirectoryMode=0750
 LogsDirectory=linux-dual-wan-failover

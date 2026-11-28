@@ -49,9 +49,16 @@ from typing import Any
 # Configuration - Path Objects (pathlib Best Practice 2025)
 METRICS_FILE = Path("/run/linux-dual-wan-failover/wan-state/connection_metrics")
 STATE_FILE = Path("/run/linux-dual-wan-failover/wan-state/active_wan")
-STATE_PERSISTENCE_FILE = Path(
-    "/run/linux-dual-wan-failover/wan-state/metrics_collector_state"
+# The collector's own storage: the unit's StateDirectory=, which systemd
+# passes as $STATE_DIRECTORY. The fallback is the same path for runs outside
+# systemd. Not in wan-state/: the unit binds that read-only.
+COLLECTOR_STATE_DIR = Path(
+    os.getenv(
+        "STATE_DIRECTORY",
+        "/var/lib/linux-dual-wan-failover/failover-metrics-collector",
+    ).split(":")[0]
 )
+STATE_PERSISTENCE_FILE = COLLECTOR_STATE_DIR / "metrics_collector_state"
 # Failover Event-ID (Correlation-ID): published by routing.sh / nmcli-failover-
 # monitor at the moment of the route change. Stored on the failover_events row,
 # it links the DB/metric (symptom) to the service logs (cause) of the same
@@ -60,16 +67,25 @@ STATE_PERSISTENCE_FILE = Path(
 LAST_FAILOVER_ID_FILE = Path("/run/linux-dual-wan-failover/wan-state/last_failover_id")
 
 # RRD Configuration
-RRD_DIR = Path("/var/lib/linux-dual-wan-failover/rrd")
+RRD_DIR = COLLECTOR_STATE_DIR / "rrd"
 RRD_FILE = RRD_DIR / "failover-metrics.rrd"
 
 # SQLite Configuration
-# Note: Uses StateDirectory path (admin-owned) so SQLite WAL mode can create .wal/.shm files
-SQLITE_DIR = Path("/var/lib/linux-dual-wan-failover/failover-metrics-collector")
+# In the StateDirectory (collector-owned) so SQLite WAL mode can create its
+# .wal/.shm files next to the database.
+SQLITE_DIR = COLLECTOR_STATE_DIR
 SQLITE_FILE = SQLITE_DIR / "failover-events.db"
 
 # Logging
-LOG_DIR = Path(os.getenv("LOG_DIR", "/var/log/linux-dual-wan-failover"))
+# The unit's LogsDirectory= (own subdirectory, see the unit), which systemd
+# passes as $LOGS_DIRECTORY; LOG_DIR still overrides it for manual runs.
+LOG_DIR = Path(
+    os.getenv("LOG_DIR")
+    or os.getenv(
+        "LOGS_DIRECTORY",
+        "/var/log/linux-dual-wan-failover/failover-metrics-collector",
+    ).split(":")[0]
+)
 LOG_FILE = LOG_DIR / "failover-metrics-collector.log"
 
 # Operator config (read once at startup; not hot-reloaded).
@@ -751,8 +767,13 @@ class FailoverMetricsCollector:
                 logger.debug("common.sh not found at %s — skipping alert", common_sh)
                 return
 
+            # The operator config must be sourced here: ALERTING_BACKEND and the
+            # plugin settings live in it, and the unit no longer exports them
+            # through EnvironmentFile= (which passed shell syntax verbatim).
             bash_cmd = (
-                f'source "{common_sh}" 2>/dev/null && send_notification "$1" warning'
+                f'source "{common_sh}" 2>/dev/null && '
+                f'if [ -f "{CONFIG_FILE}" ]; then source "{CONFIG_FILE}"; fi && '
+                f'send_notification "$1" warning'
             )
             proc = subprocess.run(
                 ["bash", "-c", bash_cmd, "_", message],

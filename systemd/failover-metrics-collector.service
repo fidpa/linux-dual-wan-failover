@@ -10,17 +10,29 @@ StartLimitBurst=5
 Type=simple
 # Drop privileges: the collector reads /run/linux-dual-wan-failover/wan-state/
 # (world-readable) and writes to its own StateDirectory.
+# Static system user, created by install.sh. Not DynamicUser=yes: a random
+# UID cannot enter the root-owned /var/lib/linux-dual-wan-failover, and
+# systemd would put the database under /var/lib/private (mode 0700), where
+# neither the Web-UI nor trace-failover.sh can read it.
 User=linux-dual-wan-failover
 Group=linux-dual-wan-failover
-DynamicUser=yes
 
-EnvironmentFile=-/etc/linux-dual-wan-failover/failover.conf
+# No EnvironmentFile=: systemd passes shell syntax from failover.conf through
+# verbatim. The collector reads the keys it needs with its own parser, and its
+# bash subshells source the file.
 
 ExecStart=/usr/bin/python3 /usr/local/lib/linux-dual-wan-failover/services/failover-metrics-collector.py
 
-StateDirectory=linux-dual-wan-failover/metrics
+# Events DB, RRD file and the collector's own persistence file. The path is
+# the one failover-web.service (FAILOVER_WEB_EVENTS_DB) and trace-failover.sh
+# read; the collector takes it from $STATE_DIRECTORY.
+StateDirectory=linux-dual-wan-failover/failover-metrics-collector
 StateDirectoryMode=0755
-LogsDirectory=linux-dual-wan-failover
+# Own subdirectory, not the shared /var/log/linux-dual-wan-failover: systemd
+# hands a LogsDirectory= recursively to the starting unit's user, so sharing
+# it with the root services would flip the ownership of every log file on
+# each start and lock the other side out of its files.
+LogsDirectory=linux-dual-wan-failover/failover-metrics-collector
 LogsDirectoryMode=0755
 
 Restart=always
@@ -43,6 +55,12 @@ PrivateTmp=yes
 
 # Read-only access to the orchestrator's runtime state directory.
 BindReadOnlyPaths=/run/linux-dual-wan-failover
+
+# Prometheus textfile output (wan_quality.prom feeds the orchestrator's
+# end-to-end penalty). Optional: "-" keeps the unit startable without
+# node_exporter. The directory must also be writable for the
+# linux-dual-wan-failover user, see docs/reference/metrics.md.
+ReadWritePaths=-/var/lib/node_exporter/textfile_collector
 
 # No network capabilities required — collector is read-only.
 CapabilityBoundingSet=

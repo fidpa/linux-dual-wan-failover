@@ -51,11 +51,16 @@ Recommended (but optional):
 ├── quota-hard-block.service          # opt-in, see configure-quota-tracking.md
 └── quota-hard-block.timer
 
-/var/lib/linux-dual-wan-failover/    # state (auto-created by systemd StateDirectory=)
+/var/lib/linux-dual-wan-failover/    # persistent state (auto-created by systemd StateDirectory=):
+                                     #   failover-metrics-collector/ (events DB, owned by the
+                                     #   linux-dual-wan-failover system user), route-guardian/
 /var/lib/linux-dual-wan-failover-quota-block/   # quota hard block state (only with QUOTA_HARD_BLOCK=true)
-/var/log/linux-dual-wan-failover/    # logs (auto-created by systemd LogsDirectory=)
+/var/log/linux-dual-wan-failover/    # logs (auto-created by systemd LogsDirectory= of the root
+                                     #   services); failover-metrics-collector/ holds the
+                                     #   collector's own log
 /etc/logrotate.d/linux-dual-wan-failover   # rotation for the service logs
-/run/linux-dual-wan-failover/        # runtime (auto-created by systemd RuntimeDirectory=)
+/run/linux-dual-wan-failover/        # runtime, owned by failover-monitor (RuntimeDirectory=):
+                                     #   wan-state/ holds active_wan and connection_metrics
 ```
 
 ## Manual install
@@ -122,9 +127,10 @@ systemctl is-active failover-monitor nmcli-failover-monitor route-guardian failo
 # Health-check timer should be active and have a NextElapseUSec in the future.
 systemctl status failover-monitor-health-check.timer
 
-# Initial state files should exist.
-ls /run/linux-dual-wan-failover/
-ls /var/lib/linux-dual-wan-failover/
+# Initial state files should exist (active_wan within one scoring round,
+# the events DB once the collector has started).
+ls -l /run/linux-dual-wan-failover/wan-state/
+ls -l /var/lib/linux-dual-wan-failover/failover-metrics-collector/
 
 # Logs should be flowing.
 journalctl -u failover-monitor -n 50

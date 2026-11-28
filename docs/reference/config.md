@@ -3,8 +3,24 @@
 The complete list of variables understood by `failover-monitor`,
 `nmcli-failover-monitor`, and `route-guardian` is in
 [`config/failover.conf.example`](../../config/failover.conf.example), with
-inline comments. That file is the source of truth — this page is a
+comments. That file is the source of truth — this page is a
 high-level index.
+
+## File format
+
+The core services read `/etc/linux-dual-wan-failover/failover.conf` with
+bash (`src/lib/config.sh`), then `failover-overrides.conf`, the file the
+Web-UI writes. The quota-provider units also load the file through systemd's
+`EnvironmentFile=`, which does not parse shell syntax. Write what both read
+the same way:
+
+- one literal value per line, `KEY=value`
+- no `${...}` or other `$` expressions, no backticks, no `export`
+- comments on their own line, never after the value: under `EnvironmentFile=`,
+  `CHECK_INTERVAL=15  # seconds` sets the value `15  # seconds`
+
+Arrays (`CHECK_IPS=(...)`) are read by the bash side only.
+`tests/unit/test_config.bats` checks both example configs against these rules.
 
 ## Variables by section
 
@@ -26,7 +42,7 @@ high-level index.
 | Quota plugin | `QUOTA_PROVIDER`, `QUOTA_SNAPSHOT_PATH`, `QUOTA_SNAPSHOT_MAX_STALE_SEC`, `QUOTA_CAP_TIER_*` | no (default: `none`) |
 | Quota hard block | `QUOTA_HARD_BLOCK`, `QUOTA_HARD_BLOCK_PCT`, `QUOTA_HARD_BLOCK_ALLOW`, `QUOTA_HARD_BLOCK_STATE_DIR`, `QUOTA_BLOCK_NOTIFY_INTERVAL` | no (default: off; needs a quota provider; "failover blocked" alert at most every 3600 s) |
 | Hardware | `HARDWARE_TEMP_BACKEND` | no (default: `none`) |
-| Directories | `LOG_DIR`, `STATE_DIR`, `RUNTIME_DIR` | no (systemd units set them) |
+| Directories | none: `LOG_DIR`, `STATE_DIR` and `RUNTIME_DIR` are fixed | not configurable. The readers have the paths built in; a line in the config is ignored with a journal warning (see the format note below) |
 | Logging | `LOG_TO_FILE` | no (default: `true`; see note below) |
 | Toolkit | `TOOLKIT_LIB` | no (auto-detected) |
 

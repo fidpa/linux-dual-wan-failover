@@ -30,7 +30,7 @@
 # Deliberately has no dependency on logging.sh (usable close to signal paths).
 
 # State directory (caller may set STATE_DIR; default matches common.sh).
-: "${FAILOVER_EVENT_STATE_DIR:=${STATE_DIR:-/run/wan-state}}"
+: "${FAILOVER_EVENT_STATE_DIR:=${STATE_DIR:-${RUNTIME_DIR:-/run/linux-dual-wan-failover}/wan-state}}"
 
 # Global, NOT readonly (changes per event).
 FAILOVER_EVENT_ID="${FAILOVER_EVENT_ID:-}"

@@ -95,7 +95,7 @@ long-running box. A test for it must fake the clock.
 ### Cooldowns and runtime state disappear together
 
 `RuntimeDirectory=` without `RuntimeDirectoryPreserve=` clears the state
-directory on **every** service restart. That takes `last_failover_to_backup`
+directory on **every** restart of `failover-monitor`. That takes `last_failover_to_backup`
 with it — and readers that default a missing timestamp to `0` silently turn
 "how long have we been on backup" into "seconds since 1970", which passes
 every minimum-time gate ever written. The daemon now reseeds the timestamp at

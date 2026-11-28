@@ -13,5 +13,8 @@ d /var/lib/failover-web 0750 failover-web failover-web -
 d /var/lib/failover-web/staging 0750 failover-web failover-web -
 
 # --- Pre-create log files so the service does not need write access to /var/log
+# The directory belongs to the root services (their LogsDirectory=); created
+# here as well so it exists when the Web-UI starts first.
+d /var/log/linux-dual-wan-failover 0755 root root -
 f /var/log/linux-dual-wan-failover/failover-web.log 0644 failover-web failover-web -
 f /var/log/linux-dual-wan-failover/failover-web-audit.log 0644 failover-web failover-web -
