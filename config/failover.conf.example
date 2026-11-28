@@ -48,8 +48,11 @@ PRIMARY_METRIC_NORMAL=50
 PRIMARY_METRIC_DEMOTED=500
 BACKUP_METRIC=200
 
-# Optional explicit gateway overrides. Most setups leave these unset and let
-# the failover stack auto-detect from `ip route` per-interface.
+# Optional explicit gateway overrides. Most setups leave these unset: the
+# gateway is then taken from the interface's default route, else from
+# NetworkManager (IP4.GATEWAY, else the DHCP "routers" option, which covers a
+# backup with ipv4.never-default=yes). Without any of these, no route is added
+# for that interface. Details: docs/reference/config.md#gateways
 PRIMARY_GATEWAY=
 BACKUP_GATEWAY=
 

@@ -140,7 +140,9 @@ Four cooperating systemd services:
 - **`route-guardian`** is the cleanup crew. NetworkManager has a habit of
   re-adding routes you don't want; the guardian sweeps the routing table every
   `ROUTE_GUARDIAN_CHECK_INTERVAL` seconds (10 s by default) and deletes the
-  duplicates it finds in that same pass, unless a failover is in progress.
+  duplicates it finds in that same pass, unless a failover is in progress. Of
+  several default routes on one interface it keeps the one whose metric the
+  current state expects: on the primary 50 normally and 500 while failed over.
 - **`failover-metrics-collector`** writes Prometheus textfile output for
   Grafana plus a SQLite event log you can query after an incident.
 

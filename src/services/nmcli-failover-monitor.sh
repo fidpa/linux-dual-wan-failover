@@ -32,7 +32,8 @@ load_failover_config
 FAILOVER_SCRIPT="${FAILOVER_SCRIPT:-/usr/local/lib/linux-dual-wan-failover/services/failover-monitor.sh}"
 PRIMARY_IFACE="${PRIMARY_IFACE:-eth0}"
 BACKUP_IFACE="${BACKUP_IFACE:-lte0}"
-BACKUP_GATEWAY="${BACKUP_GATEWAY:-192.0.2.10}"
+# Empty = looked up when needed (lib/gateway.sh), see the emergency path.
+BACKUP_GATEWAY="${BACKUP_GATEWAY:-}"
 
 # Route lock. Path and descriptor match routing.sh and route-guardian.sh —
 # hard-coded rather than shared because this script sources neither of them.
@@ -59,6 +60,13 @@ export LOG_FILE="${LOG_FILE:-/var/log/linux-dual-wan-failover/nmcli-monitor.log}
 # shellcheck source=../lib/common.sh
 source "${LIB_DIR}/common.sh" || {
     echo "FATAL: failed to source common.sh from ${LIB_DIR}" >&2
+    exit 1
+}
+
+# Gateway lookup shared with routing.sh and route-guardian.
+# shellcheck source=../lib/gateway.sh
+source "${LIB_DIR}/gateway.sh" || {
+    echo "FATAL: failed to source gateway.sh from ${LIB_DIR}" >&2
     exit 1
 }
 
@@ -218,6 +226,13 @@ trigger_instant_failover() {
             "REASON=signal_failed" \
             "LOCKFILE_ID=${emergency_id}"
 
+        # Backup gateway: configured, else looked up (default route, then
+        # NetworkManager incl. the DHCP routers option, lib/gateway.sh). Done
+        # before the lock region. Empty means no route can be added below.
+        local backup_gw="${BACKUP_GATEWAY:-}"
+        local backup_metric="${BACKUP_METRIC:-200}"
+        [[ -n "$backup_gw" ]] || backup_gw=$(get_gateway_for_interface "$BACKUP_IFACE") || backup_gw=""
+
         # Route lock: best effort, not real exclusion. This block only runs when
         # the orchestrator is provably dead (PID file and pgrep both failed), so
         # there is nobody left to exclude. The short wait only covers a running
@@ -242,7 +257,7 @@ trigger_instant_failover() {
             log_info "Removed default route for $PRIMARY_IFACE"
         fi
 
-        # Only add the backup route if it is missing — and with metric 200
+        # Only add the backup route if it is missing — and with BACKUP_METRIC
         # (consistent with the metric-demotion strategy; the previous
         # metric-100 add created a duplicate that route-guardian then had
         # to clean up again).
@@ -250,7 +265,9 @@ trigger_instant_failover() {
         if ip route show | grep -q "^default via .* dev $BACKUP_IFACE"; then
             log_info "Backup route via $BACKUP_IFACE already present - no route add needed"
             emergency_route_ok=1
-        elif ip route add default via "$BACKUP_GATEWAY" dev "$BACKUP_IFACE" metric 200 2>/dev/null; then
+        elif [[ -z "$backup_gw" ]]; then
+            log_error "No gateway known for $BACKUP_IFACE - cannot add the backup route"
+        elif ip route add default via "$backup_gw" dev "$BACKUP_IFACE" metric "$backup_metric" 2>/dev/null; then
             emergency_route_ok=1
         fi
 
@@ -267,8 +284,8 @@ trigger_instant_failover() {
             log_info_structured "Emergency failover completed successfully" \
                 "FAILOVER_EVENT_ID=${emergency_id}" \
                 "TO_INTERFACE=${BACKUP_IFACE}" \
-                "GATEWAY=${BACKUP_GATEWAY}" \
-                "METRIC=200" \
+                "GATEWAY=${backup_gw:-unknown}" \
+                "METRIC=${backup_metric}" \
                 "STATUS=success"
 
             # v3.6.0: Lockfile-Cleanup nach 30s Stabilisierung planen (wie routing.sh)
@@ -290,7 +307,7 @@ trigger_instant_failover() {
             log_error_structured "Emergency failover failed" \
                 "FAILOVER_EVENT_ID=${emergency_id}" \
                 "TO_INTERFACE=${BACKUP_IFACE}" \
-                "GATEWAY=${BACKUP_GATEWAY}" \
+                "GATEWAY=${backup_gw:-unknown}" \
                 "STATUS=failed" \
                 "ACTION_REQUIRED=manual"
 

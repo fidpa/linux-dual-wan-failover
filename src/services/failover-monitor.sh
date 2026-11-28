@@ -35,7 +35,10 @@ readonly PID_FILE="${PID_FILE:-/run/failover-monitor.pid}"
 # Default paths align with the systemd RuntimeDirectory of failover-monitor.
 # Not configurable through failover.conf (see config.sh): route-guardian,
 # the metrics collector and the Web-UI unit have the same paths built in.
-readonly RUNTIME_DIR="${RUNTIME_DIR:-/run/linux-dual-wan-failover}"
+# Made readonly only after load_failover_config: a RUNTIME_DIR line from an
+# older config would otherwise hit a readonly variable (a bash error in the
+# journal) instead of being discarded with config.sh's warning.
+RUNTIME_DIR="${RUNTIME_DIR:-/run/linux-dual-wan-failover}"
 readonly WAN_STATE_DIR="${WAN_STATE_DIR:-${RUNTIME_DIR}/wan-state}"
 readonly MANUAL_ACTION_FILE="${MANUAL_ACTION_FILE:-${WAN_STATE_DIR}/manual_action.json}"
 readonly MANUAL_ACTION_PROCESSED_IDS_FILE="${MANUAL_ACTION_PROCESSED_IDS_FILE:-${WAN_STATE_DIR}/manual_action_processed_ids}"
@@ -90,6 +93,7 @@ set -u
 # shellcheck source=../lib/config.sh
 source "${LIB_DIR}/config.sh" || exit 1
 load_failover_config
+readonly RUNTIME_DIR
 
 # Initialize state paths
 init_state_paths

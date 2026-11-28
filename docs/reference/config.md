@@ -29,7 +29,7 @@ Arrays (`CHECK_IPS=(...)`) are read by the bash side only.
 | Interfaces | `PRIMARY_IFACE`, `BACKUP_IFACE`, `PRIMARY_NM_CONNECTION`, `BACKUP_NM_CONNECTION` | yes (no working defaults) |
 | Optional interfaces | `LAN_INTERFACE`, `MGMT_INTERFACE` | no (empty = disabled) |
 | Routing metrics | `PRIMARY_METRIC_NORMAL`, `PRIMARY_METRIC_DEMOTED`, `BACKUP_METRIC` | no (sane defaults) |
-| Gateways | `PRIMARY_GATEWAY`, `BACKUP_GATEWAY` | no (auto-detected) |
+| Gateways | `PRIMARY_GATEWAY`, `BACKUP_GATEWAY` | no (auto-detected, see [Gateways](#gateways)) |
 | Health checks | `CHECK_IPS`, `DNS_SERVERS`, `DNS_TEST_DOMAINS`, `DNS_TEST_METHOD` | no (sane defaults; `DNS_TEST_METHOD=doh` — leave it there, see note below) |
 | WAN quality probe | `WAN_QUALITY_TARGET_MODE`, `WAN_QUALITY_PROBE_SAMPLES`, `WAN_QUALITY_PROM_MAX_AGE` | no (default: `internet`, 10 samples, 300 s) |
 | Timing | `CHECK_INTERVAL`, `ROUTE_GUARDIAN_CHECK_INTERVAL` | no (sane defaults) |
@@ -94,6 +94,27 @@ by measuring the real path.
 Switching modes produces a step change in any historical Prometheus series for
 `wan_latency_milliseconds`, `wan_packet_loss_percent` and
 `wan_jitter_milliseconds`. Annotate the switchover in your dashboards.
+
+## Gateways
+
+Leave `PRIMARY_GATEWAY` and `BACKUP_GATEWAY` empty unless an interface has a
+static gateway that none of the sources below reports. An empty value is looked
+up per interface, in this order:
+
+1. the interface's default route in the main routing table
+2. NetworkManager's `IP4.GATEWAY` for the device
+3. the `routers` option of the DHCP lease NetworkManager holds for the device
+
+The third source matters for the backup: route-guardian keeps
+`ipv4.never-default=yes` on the backup connection, and with that setting
+NetworkManager reports no `IP4.GATEWAY` and installs no default route, although
+the lease still names the router. route-guardian repeats the lookup on every
+pass, so a new lease with another gateway is followed.
+
+If no source knows a gateway, nothing guesses one: route-guardian, the
+emergency path of `nmcli-failover-monitor` and the emergency recovery in the
+orchestrator add no route for that interface and log why. Up to v0.14.0 they
+fell back to the documentation addresses `192.0.2.1` and `192.0.2.10`.
 
 ## Note on the emergency-failback variables
 

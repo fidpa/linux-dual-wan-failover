@@ -122,6 +122,30 @@ def _read_config_value(key: str, default: str) -> str:
     return default
 
 
+def _warn_if_config_unreadable() -> bool:
+    """
+    Log a warning when CONFIG_FILE exists but this process cannot read it.
+
+    The collector runs as an unprivileged user. An unreadable config does not
+    stop it: the interface names fall back to their defaults and the
+    WAN-quality probe fails, which is easy to miss without this warning.
+    Returns True when the warning was logged.
+    """
+    if CONFIG_FILE.exists() and not os.access(CONFIG_FILE, os.R_OK):
+        logger.warning(
+            "Cannot read %s as uid %d: using PRIMARY_IFACE=%s BACKUP_IFACE=%s "
+            "(defaults unless set in the environment), WAN-quality probe will fail. "
+            "Make the file readable for group linux-dual-wan-failover "
+            "(install.sh does this).",
+            CONFIG_FILE,
+            os.getuid(),
+            PRIMARY_IFACE,
+            BACKUP_IFACE,
+        )
+        return True
+    return False
+
+
 PRIMARY_IFACE = os.getenv("PRIMARY_IFACE") or _read_config_value(
     "PRIMARY_IFACE", "eth0"
 )
@@ -1688,6 +1712,8 @@ class FailoverMetricsCollector:
         """
         # Register SIGTERM handler for systemd integration
         signal.signal(signal.SIGTERM, self._graceful_shutdown)
+
+        _warn_if_config_unreadable()
 
         logger.info("Starting Failover Metrics Collector v2.2.0")
         logger.info("Collection interval: %s seconds", COLLECTION_INTERVAL)

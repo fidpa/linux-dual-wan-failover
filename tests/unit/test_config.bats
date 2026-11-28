@@ -209,8 +209,61 @@ EOF
     export ROUTE_GUARDIAN_LIB_MODE=1
     export ROUTE_GUARDIAN_STATE_DIR="$STATE_DIR/route-guardian"
     write_legacy_config
-    run bash -c 'source "$1/services/route-guardian.sh"' _ "$SRC_DIR"
+    # LC_ALL=C: under another locale bash words the error differently and the
+    # check below would pass whatever happens.
+    run env LC_ALL=C bash -c 'source "$1/services/route-guardian.sh"' _ "$SRC_DIR"
     [[ "$output" != *"readonly variable"* ]]
+}
+
+@test "metrics collector: warns when it cannot read failover.conf" {
+    # Since v0.14.0 the collector runs unprivileged. A root:root 0600 config
+    # made it fall back to the default interfaces without a word.
+    [[ $EUID -ne 0 ]] || skip "root reads any file"
+    echo "BACKUP_IFACE=wlan0" > "$FAILOVER_CONF_PATH"
+    chmod 000 "$FAILOVER_CONF_PATH"
+    run env -u BACKUP_IFACE LOGS_DIRECTORY="$LOG_DIR" FAILOVER_CONFIG="$FAILOVER_CONF_PATH" \
+        python3 -I -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("collector", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print("warned" if mod._warn_if_config_unreadable() else "silent", mod.BACKUP_IFACE)
+' "${SRC_DIR}/services/failover-metrics-collector.py"
+    [[ "$output" == *"Cannot read ${FAILOVER_CONF_PATH}"* ]]
+    [[ "$output" == *"warned lte0"* ]]
+}
+
+@test "metrics collector: no warning for a readable failover.conf" {
+    echo "BACKUP_IFACE=wlan0" > "$FAILOVER_CONF_PATH"
+    run env -u BACKUP_IFACE LOGS_DIRECTORY="$LOG_DIR" FAILOVER_CONFIG="$FAILOVER_CONF_PATH" \
+        python3 -I -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("collector", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print("warned" if mod._warn_if_config_unreadable() else "silent", mod.BACKUP_IFACE)
+' "${SRC_DIR}/services/failover-metrics-collector.py"
+    [[ "$output" == *"silent wlan0"* ]]
+}
+
+@test "install.sh: makes an unreadable config readable for the collector's group" {
+    grep -q '^ensure_config_readable_by_collector() {' "${TEST_REPO_ROOT}/install.sh"
+    run sed -n '/^install_config() {/,/^}/p' "${TEST_REPO_ROOT}/install.sh"
+    [[ "$output" == *"ensure_config_readable_by_collector"* ]]
+    run sed -n '/^ensure_config_readable_by_collector() {/,/^}/p' "${TEST_REPO_ROOT}/install.sh"
+    [[ "$output" == *'chgrp linux-dual-wan-failover "$conf" && chmod g+r "$conf"'* ]]
+}
+
+@test "failover-monitor: a legacy RUNTIME_DIR line raises no readonly error and changes nothing" {
+    # Until v0.14.0 RUNTIME_DIR was readonly before the config was loaded, so
+    # the legacy line produced a bash error instead of config.sh's warning.
+    write_legacy_config
+    export FAILOVER_MONITOR_LIB_MODE=1
+    export PID_FILE="$RUNTIME_DIR/failover-monitor.pid"
+    local runtime="$RUNTIME_DIR"
+    run env LC_ALL=C bash -c 'source "$1/services/failover-monitor.sh"; echo "runtime=$RUNTIME_DIR"' _ "$SRC_DIR"
+    [[ "$output" != *"readonly variable"* ]]
+    [[ "$output" == *"runtime=${runtime}"* ]]
 }
 
 @test "route-guardian: the check interval comes from the config, comment and all" {

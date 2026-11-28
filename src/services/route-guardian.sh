@@ -44,8 +44,12 @@ LTE_INTERFACE="${BACKUP_IFACE:-lte0}"
 LAN_INTERFACE="${LAN_INTERFACE:-}"
 MGMT_INTERFACE="${MGMT_INTERFACE:-}"
 
-DSL_GATEWAY="${PRIMARY_GATEWAY:-192.0.2.1}"
-LTE_GATEWAY="${BACKUP_GATEWAY:-192.0.2.10}"
+# Gateways: PRIMARY_GATEWAY / BACKUP_GATEWAY when set, otherwise looked up
+# at the start of every cycle by _rg_refresh_gateways (lib/gateway.sh), so a
+# new DHCP lease is followed. Empty means unknown: the guardian then adds no
+# route for that interface rather than one via a made-up address.
+DSL_GATEWAY="${PRIMARY_GATEWAY:-}"
+LTE_GATEWAY="${BACKUP_GATEWAY:-}"
 readonly CHECK_INTERVAL="${ROUTE_GUARDIAN_CHECK_INTERVAL:-10}"
 
 # v3.3.0: LTE Availability State (Dynamic Detection)
@@ -127,6 +131,36 @@ get_expected_primary_metric() {
     fi
 }
 
+_rg_gateways_logged=false  # first cycle also logs a gateway that is unknown from the start
+
+# Resolve DSL_GATEWAY / LTE_GATEWAY for this cycle. A configured gateway is
+# used as is; an empty one is looked up (default route, then NetworkManager
+# including the DHCP routers option, see lib/gateway.sh). Logs only when a
+# value changes, not every cycle.
+_rg_refresh_gateways() {
+    local role iface configured current found
+    for role in DSL LTE; do
+        if [[ "$role" == "DSL" ]]; then
+            iface="$DSL_INTERFACE" configured="${PRIMARY_GATEWAY:-}" current="$DSL_GATEWAY"
+        else
+            iface="$LTE_INTERFACE" configured="${BACKUP_GATEWAY:-}" current="$LTE_GATEWAY"
+        fi
+
+        found="$configured"
+        [[ -n "$found" ]] || found=$(find_gateway "$iface") || found=""
+
+        if [[ "$found" != "$current" || ( -z "$found" && "$_rg_gateways_logged" != true ) ]]; then
+            if [[ -n "$found" ]]; then
+                log_message "INFO" "GATEWAY" "$role ($iface) gateway: ${current:-unknown} -> $found"
+            else
+                log_message "WARNING" "GATEWAY" "$role ($iface) gateway unknown (was ${current:-unknown}) - no route will be added for $iface"
+            fi
+        fi
+        printf -v "${role}_GATEWAY" '%s' "$found"
+    done
+    _rg_gateways_logged=true
+}
+
 # Ensure log directory exists
 mkdir -p "$(dirname "$LOG_FILE")"
 mkdir -p "$STATE_DIR"
@@ -149,6 +183,13 @@ readonly SECRETS_FILE="${FAILOVER_SECRETS_FILE:-}"
 # shellcheck source=../lib/common.sh
 source "${LIB_DIR}/common.sh" || {
     echo "FATAL: failed to source common.sh from ${LIB_DIR}" >&2
+    exit 1
+}
+
+# Gateway lookup shared with routing.sh and nmcli-failover-monitor.
+# shellcheck source=../lib/gateway.sh
+source "${LIB_DIR}/gateway.sh" || {
+    echo "FATAL: failed to source gateway.sh from ${LIB_DIR}" >&2
     exit 1
 }
 
@@ -193,7 +234,7 @@ export LOG_TO_STDOUT="${LOG_TO_STDOUT:-false}"
 # 5. CONFLICT RESOLUTION — Metric-Konflikte, Duplikate, Präventive Checks (→ Zeile 799)
 #    detect_metric_conflicts()           Mehrfache Routen mit gleicher Metrik erkennen
 #    cleanup_conflicting_routes()        Konflikte nach configured metric standards bereinigen
-#    cleanup_interface_duplicate_routes() Duplikate pro Interface (niedrigste Metrik behalten)
+#    cleanup_interface_duplicate_routes() Duplikate pro Interface (erwartete Metrik behalten)
 #    check_preventive_issues()           Proaktive Warnungen (Route-Count, Metrik-Drift)
 #
 # 6. LTE RECOVERY & STATE — Modem-Erkennung, Persistent State, Pre-Flight (→ Zeile 1008)
@@ -206,7 +247,8 @@ export LOG_TO_STDOUT="${LOG_TO_STDOUT:-false}"
 #    check_local_subnet_routes()         LAN/MGMT Subnet-Routen prüfen
 #    monitor_default_routes()            DSL/LTE Default-Route Loop mit Stale-Lockfile-Detection
 #    _failover_lock_active()             Failover-Lockfile-Check mit Stale-Detection
-#    comprehensive_route_health_check()  Lockfile-Gate, dann: Duplikate, Routes, Subnets, NM, Konflikte
+#    comprehensive_route_health_check()  Lockfile-Gate, Gateways, dann: Duplikate, Routes, Subnets, NM, Konflikte
+#    _rg_refresh_gateways()              DSL_GATEWAY/LTE_GATEWAY je Zyklus (Konfiguration oder lib/gateway.sh)
 #
 # 8. STATUS REPORTING — CLI-Ausgabe und Dashboard-JSON (→ Zeile 1386)
 #    show_status()                       Human-readable Status mit Interface/Route/Counter-Info
@@ -477,9 +519,15 @@ check_route_exists() {
     local gateway="$2"
 
     # Defensive: Validate input parameters
-    if [[ -z "$interface" ]] || [[ -z "$gateway" ]]; then
-        log_message "WARNING" "ROUTE" "check_route_exists called with empty parameters (interface: $interface, gateway: $gateway)"
+    if [[ -z "$interface" ]]; then
+        log_message "WARNING" "ROUTE" "check_route_exists called without interface (gateway: $gateway)"
         return 1
+    fi
+
+    # Gateway unknown: any default route on the interface counts.
+    if [[ -z "$gateway" ]]; then
+        ip route show default dev "$interface" 2>/dev/null | grep -q "^default"
+        return
     fi
 
     # Defensive: Check if route exists with error suppression
@@ -495,9 +543,14 @@ test_gateway_reachable() {
     local gateway="$1"
     local interface="$2"
 
-    # Defensive: Validate input parameters
-    if [[ -z "$gateway" ]] || [[ -z "$interface" ]]; then
-        log_message "WARNING" "PING" "test_gateway_reachable called with empty parameters (gateway: $gateway, interface: $interface)"
+    # Unknown gateway: _rg_refresh_gateways already logged it when it went
+    # missing, so no warning on every cycle.
+    if [[ -z "$gateway" ]]; then
+        log_message "DEBUG" "PING" "No gateway known for $interface - skipping reachability test"
+        return 1
+    fi
+    if [[ -z "$interface" ]]; then
+        log_message "WARNING" "PING" "test_gateway_reachable called without interface (gateway: $gateway)"
         return 1
     fi
 
@@ -996,78 +1049,106 @@ cleanup_conflicting_routes() {
     return 0
 }
 
-# v2.2 NEW: Enhanced duplicate route cleanup for different metrics
+# Default routes of one interface, one per line ("default via GW ... metric N";
+# no "metric" field means metric 0).
+_rg_default_routes() {
+    ip -4 route show default dev "$1" 2>/dev/null | grep "^default via" || true
+}
+
+# Metric of one route line from _rg_default_routes.
+_rg_route_metric() {
+    local metric
+    metric=$(grep -o "metric [0-9]*" <<< "$1" | awk '{print $2}')
+    echo "${metric:-0}"
+}
+
+# True while a failover marker younger than 60 s exists. Side-effect free, so
+# it may run inside the route-lock region, unlike _failover_lock_active, which
+# alerts (and forks) on a stale marker.
+_failover_marker_fresh() {
+    local content ts
+    content=$(cat /run/failover-in-progress.lock 2>/dev/null) || return 1
+    [[ "$content" =~ ^[0-9]+_([0-9]+)$ ]] || return 1
+    ts="${BASH_REMATCH[1]}"
+    [[ $(( $(date +%s) - ts )) -le 60 ]]
+}
+
+# Remove extra default routes of one interface, keeping the route with the
+# metric the current state expects: for the primary 50 normally and 500 while
+# failed over to the backup (get_expected_primary_metric), for the backup
+# BACKUP_METRIC. Until v0.14.0 the lowest metric was kept, which during a
+# failover deleted the demoted primary route and put the failed WAN back in
+# front of the backup.
+#
+# Nothing is deleted while the expected route is missing: then the extra route
+# is the only one the interface has, and monitor_default_routes replaces it.
 cleanup_interface_duplicate_routes() {
     local interface="$1"
-
-    # Get all default routes for this interface
     local routes
-    routes=$(ip route show | grep "^default via.*dev $interface" || true)
-    [[ -z "$routes" ]] && return 0  # No routes found, nothing to do
 
-    local route_count
-    route_count=$(echo "$routes" | wc -l)
+    # Cheap check without the lock: most cycles have one route per interface.
+    routes=$(_rg_default_routes "$interface")
+    [[ $(grep -c . <<< "$routes") -gt 1 ]] || return 0
 
-    if [[ "$route_count" -gt 1 ]]; then
-        log_message "WARNING" "DUPLICATE" "Found $route_count default routes for $interface - cleaning up"
-
-        # Find the route with the lowest metric to keep
-        local lowest_metric=999999
-        local route_to_keep=""
-
-        while IFS= read -r route; do
-            [[ -n "$route" ]] || continue
-            local metric
-            metric=$(grep -o "metric [0-9]*" <<< "$route" | awk '{print $2}')
-            metric=${metric:-1024}  # Default metric if not specified
-
-            if [[ "$metric" -lt "$lowest_metric" ]]; then
-                lowest_metric="$metric"
-                route_to_keep="$route"
-            fi
-        done <<< "$routes"
-
-        # Delete all routes except the one with lowest metric
-        while IFS= read -r route; do
-            [[ -n "$route" ]] || continue
-            if [[ "$route" != "$route_to_keep" ]]; then
-                local gateway
-                gateway=$(awk '{print $3}' <<< "$route")
-                local metric
-                metric=$(grep -o "metric [0-9]*" <<< "$route" | awk '{print $2}')
-
-                # Deleting default routes must not overlap the orchestrator's
-                # metric swap. Region kept tight around the ip command; the alert
-                # forks and therefore fires after the release.
-                local del_ok=1
-                if _acquire_route_lock; then
-                    if [[ -n "$metric" ]]; then
-                        ip route del default via "$gateway" dev "$interface" metric "$metric" 2>/dev/null && del_ok=0
-                    else
-                        ip route del default via "$gateway" dev "$interface" 2>/dev/null && del_ok=0
-                    fi
-                    _release_route_lock
-                else
-                    log_message "INFO" "CLEANUP" "Route lock busy (failover in progress) - skipping duplicate cleanup"
-                fi
-
-                if [[ $del_ok -eq 0 ]]; then
-                    log_message "SUCCESS" "CLEANUP" "Removed duplicate route: $route"
-                    if [[ -n "$metric" ]]; then
-                        rg_alert "ROUTE_CLEANUP" "✅ Duplicate route removed" "Interface: $interface
-Removed: metric $metric"
-                    else
-                        rg_alert "ROUTE_CLEANUP" "✅ Duplicate route removed" "Interface: $interface"
-                    fi
-                fi
-            fi
-        done <<< "$routes"
-
-        log_message "INFO" "CLEANUP" "Kept primary route: $route_to_keep"
+    if ! _acquire_route_lock; then
+        log_message "INFO" "CLEANUP" "Route lock busy (failover in progress) - skipping duplicate cleanup for $interface"
         return 0
     fi
 
-    return 1
+    # From here to the release nothing forks (see ROUTE_LOCK_FD). A failover
+    # may have run while we waited for the lock: its marker pauses us, and
+    # state and routes are read only now because they may have changed.
+    if _failover_marker_fresh; then
+        _release_route_lock
+        log_message "INFO" "CLEANUP" "Failover in progress - skipping duplicate cleanup for $interface"
+        return 0
+    fi
+
+    local expected_metric
+    if [[ "$interface" == "$DSL_INTERFACE" ]]; then
+        expected_metric=$(get_expected_primary_metric)
+    else
+        expected_metric="${BACKUP_METRIC:-200}"
+    fi
+    routes=$(_rg_default_routes "$interface")
+
+    # Keep the first route with the expected metric (the one the kernel
+    # prefers); a second one with the same metric via another gateway is a
+    # duplicate too.
+    local route metric gateway keep=""
+    while IFS= read -r route; do
+        [[ -n "$route" ]] || continue
+        if [[ "$(_rg_route_metric "$route")" == "$expected_metric" ]]; then
+            keep="$route"
+            break
+        fi
+    done <<< "$routes"
+
+    if [[ -z "$keep" ]]; then
+        _release_route_lock
+        log_message "INFO" "CLEANUP" "$interface has no route with expected metric $expected_metric - duplicates left for the route repair"
+        return 0
+    fi
+
+    local removed=""
+    while IFS= read -r route; do
+        [[ -n "$route" && "$route" != "$keep" ]] || continue
+        metric=$(_rg_route_metric "$route")
+        gateway=$(awk '{print $3}' <<< "$route")
+        if ip -4 route del default via "$gateway" dev "$interface" metric "$metric" 2>/dev/null; then
+            removed+="${removed:+, }via $gateway metric $metric"
+        fi
+    done <<< "$routes"
+
+    _release_route_lock
+
+    if [[ -n "$removed" ]]; then
+        log_message "SUCCESS" "CLEANUP" "Removed duplicate default route(s) on $interface ($removed), kept metric $expected_metric"
+        rg_alert "ROUTE_CLEANUP" "✅ Duplicate route removed" "Interface: $interface
+Removed: $removed
+Kept: metric $expected_metric"
+    fi
+    return 0
 }
 
 # v2.1 NEW: Preventive issue detection (warns before problems occur)
@@ -1338,6 +1419,10 @@ check_local_subnet_routes() {
     for subnet_def in "${subnets[@]}"; do
         local subnet="${subnet_def%:*}"
         local interface="${subnet_def#*:}"
+        # LAN_*/MGMT_* are optional; an empty pair disables its check
+        # (config.md). Checked anyway until v0.14.0, which logged a failed
+        # repair of "" twice per cycle.
+        [[ -n "$subnet" && -n "$interface" ]] || continue
         # Check if route exists for this subnet
         # Fixed: More flexible pattern to match kernel-managed routes with "proto kernel scope link"
         if ! ip route show | grep -qE "^${subnet}[[:space:]]+dev[[:space:]]+${interface}"; then
@@ -1411,8 +1496,13 @@ monitor_default_routes() {
         else
             log_message "WARNING" "DSL" "DSL route missing or wrong metric (expected: $expected_metric, active_wan: $(cat /run/linux-dual-wan-failover/wan-state/active_wan 2>/dev/null))"
             rg_alert "DSL_ROUTE_MISSING" "🔴 DSL (eth0/WAN) route needs repair" "Expected metric: $expected_metric, Interface: $DSL_INTERFACE"
+            # Rate limit first: checked inside add_missing_route only, it came
+            # after the delete below and left the primary with no default
+            # route at all until the limit expired.
+            if _repair_rate_limited "$DSL_INTERFACE"; then
+                log_message "INFO" "DSL" "Primary repair deferred to a later cycle (rate limit) - routes left unchanged"
             # Only repair if gateway is reachable
-            if test_gateway_reachable "$DSL_GATEWAY" "$DSL_INTERFACE"; then
+            elif test_gateway_reachable "$DSL_GATEWAY" "$DSL_INTERFACE"; then
                 # Delete and re-add must sit in ONE lock region. Otherwise the
                 # lock could pass to the orchestrator in between and the primary
                 # would be left without any default route until the next cycle.
@@ -1458,6 +1548,8 @@ monitor_default_routes() {
                         sleep 3
                         nmcli connection up "$LTE_CONNECTION" 2>/dev/null || log_message "ERROR" "LTE" "Failed to restart LTE connection"
                         sleep 5
+                        # The new lease may bring another gateway (or the first one).
+                        _rg_refresh_gateways
 
                         # Check if gateway is now reachable
                         if test_gateway_reachable "$LTE_GATEWAY" "$LTE_INTERFACE"; then
@@ -1542,6 +1634,8 @@ comprehensive_route_health_check() {
     fi
 
     log_message "INFO" "HEALTH" "Starting comprehensive route health check"
+
+    _rg_refresh_gateways
 
     # 1. Check default routes (v1.6 compatibility)
     # v2.2 NEW: Check for duplicate routes on same interface

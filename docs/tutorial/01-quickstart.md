@@ -75,7 +75,10 @@ BACKUP_NM_CONNECTION="LTE-Backup"     # from `nmcli connection show`
 ALERTING_BACKEND=none                 # set to mattermost/webhook later if you want alerts
 ```
 
-Everything else has working defaults.
+Everything else has working defaults. Gateways included: they are read from
+the routing table or from NetworkManager, including the DHCP lease of a backup
+that NetworkManager keeps without a default route
+([details](../reference/config.md#gateways)).
 
 Keep to one literal value per line and put comments on their own line: the
 quota-provider units read this file through systemd's `EnvironmentFile=`,

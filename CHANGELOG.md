@@ -5,6 +5,104 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-11-28: Gateways are found without configuration, and a failover keeps the demoted primary route
+
+An install on a Raspberry Pi 5 with an iPhone hotspot as the backup WAN
+showed two faults that v0.14.0 still has. The backup connection runs with
+`ipv4.never-default=yes`, which route-guardian enforces; NetworkManager then
+reports no `IP4.GATEWAY`, and with `BACKUP_GATEWAY` empty the three services
+that change routes fell back to a documentation address. And while failed over, route-guardian's
+duplicate cleanup deleted the demoted primary route. Both were reproduced in
+the systemd test container against v0.14.0 and measured again after the
+change. The DHCP options of a real lease cannot be produced there; unit tests
+cover that part, and the reporter checked it against a live hotspot lease.
+
+Reported, with first fixes, by @ChristophKomenda in #3 and #4. The same
+reporter's test of v0.14.0 on that Pi (in #1) also found the three faults at
+the end of the list below.
+
+### Fixed
+
+- **An empty `PRIMARY_GATEWAY` or `BACKUP_GATEWAY` no longer stands for a
+  made-up gateway.** route-guardian, the emergency path of
+  nmcli-failover-monitor and `emergency_restore_any_route` in `routing.sh`
+  fell back to `192.0.2.1` and `192.0.2.10`. route-guardian therefore never
+  recognised the real backup route (in the test container it treated the
+  existing default route on `lte0` as missing) and pinged an address that
+  does not exist. The emergency recovery in `routing.sh` used those addresses even
+  with both gateways configured, because it read `DSL_GATEWAY` and
+  `LTE_GATEWAY`, which only route-guardian sets; it could not restore a route
+  unless the real gateway happened to be one of them. All
+  three now share `src/lib/gateway.sh`: the interface's default route, then
+  NetworkManager's `IP4.GATEWAY`, then the DHCP `routers` option.
+  route-guardian repeats the lookup on every pass, so a new lease is followed.
+  With no gateway known, no route is added and the log says why.
+
+- **A backup with `ipv4.never-default=yes` has a gateway.**
+  `get_gateway_from_nm` reads the `routers` option of the DHCP lease when
+  `IP4.GATEWAY` is empty. It accepts both the pipe-separated and the
+  line-per-option output of `nmcli` and only valid IPv4 addresses.
+
+- **During a failover route-guardian keeps the demoted primary route.**
+  `cleanup_interface_duplicate_routes` kept the lowest metric. With
+  `active_wan` on the backup and both 50 and 500 on the primary, it deleted
+  500 and put the failed primary back in front of the backup (measured in the
+  test container). It now keeps the metric the current state expects
+  (`get_expected_primary_metric`, `BACKUP_METRIC` for the backup), deletes
+  nothing while that route is missing, takes the route lock only when an
+  interface has more than one default route, and checks the failover marker
+  again once it holds the lock. The `ROUTE_CLEANUP` alert is sent after the
+  lock is released.
+
+- **A rate-limited primary repair no longer removes the primary route.**
+  `monitor_default_routes` deleted every default route of the primary and then
+  let `add_missing_route` refuse the re-add because of the 60 s repair rate
+  limit, which left the primary without a default route until the limit
+  expired. The rate limit is now checked before anything is deleted.
+
+- **The metrics collector reads a `failover.conf` that is closed to other
+  users.** Since v0.14.0 the collector runs as `linux-dual-wan-failover`. A
+  config with `root:root 0600` was unreadable for it, and it carried on with
+  the default interface names (`lte0` instead of the configured backup) and a
+  WAN-quality probe that failed with `Permission denied`. `install.sh` now
+  gives such a file to the group `linux-dual-wan-failover` and adds group
+  read (0600 becomes 0640) and says so; the other permission bits stay. The
+  collector logs a warning at startup when it cannot read the file.
+
+- **Empty `LAN_*` and `MGMT_*` settings no longer cause errors every pass.**
+  `config.md` documents them as optional, empty meaning disabled, but
+  route-guardian checked the empty subnets anyway and logged a failed repair
+  of an empty interface for each of the two pairs on every pass (every 10 s
+  with the default `ROUTE_GUARDIAN_CHECK_INTERVAL`). An empty pair is skipped
+  now.
+
+- **A `RUNTIME_DIR` line from an older config no longer raises a bash error
+  in the orchestrator.** `failover-monitor.sh` made `RUNTIME_DIR` readonly
+  before loading the config, so the legacy line hit a readonly variable
+  instead of being ignored. The value was right either way; the error line in
+  the journal is gone.
+
+### Changed
+
+- The emergency routes of `routing.sh` and nmcli-failover-monitor use
+  `BACKUP_METRIC` instead of a fixed 200.
+
+### Upgrade notes
+
+- With `BACKUP_GATEWAY` empty, route-guardian could not add the backup
+  default route before, because it looked for `192.0.2.10`. After the update
+  it finds the real gateway and adds `default via <gateway> dev <backup>
+  metric 200` when that route is missing, as the metric scheme intends. A
+  setup that ran without a backup default route will have one after the
+  first pass.
+- `install.sh` changes the group of an existing `failover.conf` to
+  `linux-dual-wan-failover` and adds group read when the collector cannot
+  read the file, and prints the old and new owner and mode. Nothing changes
+  for a file the collector can already read (the 0644 that `install.sh` has
+  always created).
+- route-guardian logs one `[GATEWAY]` line per interface when a gateway is
+  first found or changes, and a warning when none is known.
+
 ## [0.14.0] - 2026-11-28: A fresh install runs under its own systemd units
 
 An install of v0.13.0 on a Raspberry Pi 5 with Debian 13 showed that the

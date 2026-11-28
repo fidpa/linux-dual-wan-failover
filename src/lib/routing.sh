@@ -20,6 +20,15 @@ if [[ -f "${_routing_self_dir}/event-id.sh" ]]; then
     # shellcheck source=src/lib/event-id.sh
     source "${_routing_self_dir}/event-id.sh" || true
 fi
+
+# Gateway lookup (get_gateway_for_interface), shared with route-guardian and
+# nmcli-failover-monitor. Required: without it a route change cannot find the
+# gateway of the interface it switches to.
+# shellcheck source=src/lib/gateway.sh
+source "${_routing_self_dir}/gateway.sh" || {
+    echo "FATAL: failed to source gateway.sh from ${_routing_self_dir}" >&2
+    return 1 2>/dev/null || exit 1
+}
 unset _routing_self_dir
 
 # ============================================================================
@@ -88,9 +97,10 @@ _failover_lock_id=""
 #    rollback_route_change()        Backup-Restore mit Emergency-Fallback
 #    emergency_restore_any_route()  DSL oder LTE Route wiederherstellen (v3.5)
 #
-# 5. GATEWAY MANAGEMENT — Gateway-IP ermitteln (→ Zeile 362)
-#    get_gateway_for_interface()    ip route + NetworkManager Fallback
-#    get_gateway_from_nm()          nmcli IP4.GATEWAY abfragen
+# 5. GATEWAY MANAGEMENT — liegt in gateway.sh (geteilt mit route-guardian
+#    und nmcli-failover-monitor)
+#    get_gateway_for_interface()    ip route, dann NetworkManager
+#    get_gateway_from_nm()          IP4.GATEWAY, dann DHCP-Option routers
 #
 # 6. STATE & LOGGING — Zustand und Protokollierung
 #    init_routing_state()           Active-WAN + Last-Failover laden
@@ -335,7 +345,7 @@ safe_route_change() {
 _swap_primary_metric() {
     local from_metric="$1"  # Expected current metric (for logging/validation)
     local to_metric="$2"
-    local gateway="${DSL_GATEWAY:-192.0.2.1}"
+    local gateway="${PRIMARY_GATEWAY:-}"
     local iface="${PRIMARY_IFACE:-eth0}"
     local nm_conn="${NM_PRIMARY_CONNECTION:-eth0}"
 
@@ -375,7 +385,15 @@ _swap_primary_metric() {
     # Get current gateway from routing table (may differ from config after DHCP)
     local current_gw
     current_gw=$(ip route show default dev "$iface" 2>/dev/null | head -1 | awk '{print $3}')
-    [[ -z "$current_gw" ]] && current_gw="$gateway"
+    [[ -n "$current_gw" ]] || current_gw="$gateway"
+    if [[ -z "$current_gw" ]]; then
+        current_gw=$(get_gateway_for_interface "$iface") || current_gw=""
+    fi
+    if [[ -z "$current_gw" ]]; then
+        # Nothing deleted yet: the primary keeps whatever route it has.
+        log "ERROR" "Cannot swap route metric: no gateway found for $iface"
+        return 1
+    fi
 
     # Delete ALL existing default routes for this interface (any metric)
     while ip route del default dev "$iface" 2>/dev/null; do
@@ -517,32 +535,45 @@ _interface_link_up() {
 emergency_restore_any_route() {
     log "WARNING" "EMERGENCY RECOVERY: Attempting to restore any available route"
 
-    # Define known routes (from config)
-    local dsl_gateway="${DSL_GATEWAY:-192.0.2.1}"
-    local lte_gateway="${LTE_GATEWAY:-192.0.2.10}"
+    # Configured gateways win; empty ones are looked up per interface below.
+    # No placeholder fallback: a route via an address that is not the
+    # gateway is no restored route.
+    local dsl_gateway="${PRIMARY_GATEWAY:-}"
+    local lte_gateway="${BACKUP_GATEWAY:-}"
     local primary_iface="${PRIMARY_IFACE:-eth0}"
     local backup_iface="${BACKUP_IFACE:-lte0}"
+    local backup_metric="${BACKUP_METRIC:-200}"
 
     # Try DSL first (preferred) — always use normal metric (clean state in emergency)
     local primary_metric="${PRIMARY_METRIC_NORMAL:-50}"
     if _interface_link_up "$primary_iface"; then
-        log "INFO" "EMERGENCY: Attempting DSL route restoration"
-        if ip route add default via "$dsl_gateway" dev "$primary_iface" metric "$primary_metric" 2>/dev/null; then
-            log "WARNING" "EMERGENCY: DSL route restored (metric $primary_metric)"
-            # Send critical notification
-            send_notification "⚠️ EMERGENCY RECOVERY: DSL route restored after rollback failure" || true
-            return 0
+        [[ -n "$dsl_gateway" ]] || dsl_gateway=$(get_gateway_for_interface "$primary_iface") || dsl_gateway=""
+        if [[ -z "$dsl_gateway" ]]; then
+            log "WARNING" "EMERGENCY: no gateway known for $primary_iface, skipping DSL restoration"
+        else
+            log "INFO" "EMERGENCY: Attempting DSL route restoration"
+            if ip route add default via "$dsl_gateway" dev "$primary_iface" metric "$primary_metric" 2>/dev/null; then
+                log "WARNING" "EMERGENCY: DSL route restored (metric $primary_metric)"
+                # Send critical notification
+                send_notification "⚠️ EMERGENCY RECOVERY: DSL route restored after rollback failure" || true
+                return 0
+            fi
         fi
     fi
 
     # Fallback to LTE
     if _interface_link_up "$backup_iface"; then
-        log "INFO" "EMERGENCY: Attempting LTE route restoration"
-        if ip route add default via "$lte_gateway" dev "$backup_iface" metric 200 2>/dev/null; then
-            log "WARNING" "EMERGENCY: LTE route restored (metric 200)"
-            # Send critical notification
-            send_notification "⚠️ EMERGENCY RECOVERY: LTE route restored after rollback failure" || true
-            return 0
+        [[ -n "$lte_gateway" ]] || lte_gateway=$(get_gateway_for_interface "$backup_iface") || lte_gateway=""
+        if [[ -z "$lte_gateway" ]]; then
+            log "WARNING" "EMERGENCY: no gateway known for $backup_iface, skipping LTE restoration"
+        else
+            log "INFO" "EMERGENCY: Attempting LTE route restoration"
+            if ip route add default via "$lte_gateway" dev "$backup_iface" metric "$backup_metric" 2>/dev/null; then
+                log "WARNING" "EMERGENCY: LTE route restored (metric $backup_metric)"
+                # Send critical notification
+                send_notification "⚠️ EMERGENCY RECOVERY: LTE route restored after rollback failure" || true
+                return 0
+            fi
         fi
     fi
 
@@ -550,45 +581,6 @@ emergency_restore_any_route() {
     log "CRITICAL" "EMERGENCY: Could not restore any route - system has NO connectivity"
     send_notification "🔴 CRITICAL: Emergency recovery FAILED - manual reboot required" || true
     return 1
-}
-
-# ============================================================================
-# GATEWAY MANAGEMENT
-# ============================================================================
-
-# Get gateway for specific interface
-get_gateway_for_interface() {
-    local interface="$1"
-
-    # Try to get gateway from routing table
-    local gateway
-    gateway=$(ip route show dev "$interface" | grep default | awk '{print $3}' | head -1)
-
-    if [[ -n "$gateway" ]]; then
-        log "DEBUG" "Gateway for $interface: $gateway"
-        echo "$gateway"
-        return 0
-    fi
-
-    # If no default route, ask NetworkManager (was: dhclient lease files,
-    # which never exist on NM systems using the internal DHCP client —
-    # the fallback was dead code on every supported target)
-    gateway=$(get_gateway_from_nm "$interface")
-
-    if [[ -n "$gateway" ]]; then
-        log "DEBUG" "Gateway from NetworkManager for $interface: $gateway"
-        echo "$gateway"
-        return 0
-    fi
-
-    log "WARNING" "No gateway found for interface: $interface"
-    return 1
-}
-
-# Get gateway from NetworkManager device state (DHCP-lease-derived)
-get_gateway_from_nm() {
-    local interface="$1"
-    nmcli -g IP4.GATEWAY device show "$interface" 2>/dev/null | head -1
 }
 
 # ============================================================================
@@ -652,5 +644,6 @@ is_backup_mode() {
 
 # Export functions for use by main script
 export -f safe_route_change
-export -f get_gateway_for_interface init_routing_state update_wan_state
+export -f get_gateway_for_interface find_gateway get_gateway_from_nm _gateway_valid
+export -f init_routing_state update_wan_state
 export -f get_current_wan_state is_backup_mode

@@ -138,6 +138,32 @@ install_config() {
         install -m 644 "${REPO_ROOT}/config/failover.conf.example" \
             "${ETC_DIR}/failover.conf.example.new"
     fi
+    ensure_config_readable_by_collector
+}
+
+# The metrics collector runs as linux-dual-wan-failover (since v0.14.0) and
+# reads failover.conf itself: interface names and the WAN-quality settings.
+# A config it cannot read (an operator's root:root 0600, for instance) does not
+# stop it; it silently measures the default interfaces instead. Open the file
+# to the collector's group only, the other bits stay as they are. Secrets do
+# not belong in this file (they go to the *.env files of the plugins).
+ensure_config_readable_by_collector() {
+    local conf="${ETC_DIR}/failover.conf"
+    [[ -f "$conf" ]] || return 0
+    if ! command -v runuser >/dev/null 2>&1; then
+        echo "NOTE: runuser not found, cannot check that the metrics collector can read ${conf}."
+        return 0
+    fi
+    if runuser -u linux-dual-wan-failover -- test -r "$conf" 2>/dev/null; then
+        return 0
+    fi
+    local before
+    before=$(stat -c '%U:%G %a' "$conf")
+    if chgrp linux-dual-wan-failover "$conf" && chmod g+r "$conf"; then
+        echo "Made ${conf} readable for the metrics collector: ${before} -> $(stat -c '%U:%G %a' "$conf")"
+    else
+        echo "WARNING: the metrics collector cannot read ${conf} (${before}); it will measure the default interfaces." >&2
+    fi
 }
 
 # ---------------------------------------------------------------------------

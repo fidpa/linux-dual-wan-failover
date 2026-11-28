@@ -38,7 +38,7 @@ Recommended (but optional):
 └── web/                  # only with --with-web-ui (src/ + venv/)
 
 /etc/linux-dual-wan-failover/
-├── failover.conf         # main config
+├── failover.conf         # main config, readable for group linux-dual-wan-failover (metrics collector)
 └── lm1200.env            # mode 0600, only if you use the LM1200 plugin
 
 /etc/systemd/system/
