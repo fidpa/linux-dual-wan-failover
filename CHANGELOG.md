@@ -5,6 +5,53 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.5] - 2026-11-28: CONTRIBUTING.md describes how pull requests are actually handled
+
+`CONTRIBUTING.md` had not changed since 0.3.0. Handling #1 to #7 showed that
+it described a workflow this repository does not use: it asked contributors
+for a changelog entry and their own commit messages, while every release here
+is a single commit and pull requests are carried into a release rather than
+merged. Its test commands had drifted from CI as well; one of them pointed at
+a directory that does not exist. This release touches documentation only.
+
+### Changed (documentation)
+
+- **What happens to a pull request is now written down.** A new section
+  "What Happens to Your PR" in `CONTRIBUTING.md` explains that each release is
+  one commit named after the version, so pull requests are not merged: the
+  change goes into the next release, sometimes adjusted, the changelog entry
+  credits the contributor with the PR number, and the PR is closed with a
+  comment that links the release. The pull-request steps no longer ask for a
+  `CHANGELOG.md` entry and ask for a test that fails without the change.
+
+- **Contributors are credited in the changelog, not the README.**
+  `CONTRIBUTING.md` said contributors are listed in the README, which has no
+  such list. They are named in the release's changelog entry, as in the 0.14.0,
+  0.15.0, 0.15.2 and 0.15.3 entries.
+
+- **The documented checks are the ones CI runs.** `ruff check src/collectors/`
+  failed, because the collector lives in
+  `src/services/failover-metrics-collector.py`. The ShellCheck call lacked the
+  CI flags, and the bashate flags, `ruff format --check`, pytest for the web UI
+  and `TOOLKIT_TEST_LIB` were not mentioned. A new section "Running the Checks"
+  lists the commands from `.github/workflows/ci.yml` and names that file as the
+  reference.
+
+- **The development setup works on current Debian and Raspberry Pi OS.**
+  `pip3 install --user` stops there with "externally-managed-environment"
+  (PEP 668). The setup now creates a `.venv/` and installs bashate, ruff and
+  `src/web/requirements.txt` into it.
+
+- Smaller corrections in the same file: the project tree no longer shows
+  `src/collectors/` and now shows `src/tools/` and `src/web/`; the reference to
+  a feature-request template that does not exist is gone; the plugin steps
+  separate quota providers (copy `custom-template/`) from alerting plugins (a
+  single file, documented in its header comment); bug reports ask for the
+  installed version, the route-guardian journal and `ip -4 route show default`,
+  and security reports point to `SECURITY.md`; the release process states the
+  0.x rule from the README, under which breaking changes ship as MINOR with
+  upgrade notes.
+
 ## [0.15.4] - 2026-11-28: route-guardian notices when NetworkManager runs the primary at another metric
 
 A review of the 0.15.3 changes, ported to an internal install of this code,

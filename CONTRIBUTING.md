@@ -15,24 +15,29 @@ participating you agree to uphold it.
 
 - Linux (any distro with `systemd` and `iproute2`)
 - Bash 4.0+
-- `nmcli` (NetworkManager) — required for the event-driven monitor
-- `python3` 3.10+ — required for the metrics collector
-- `shellcheck`, `bashate`, `bats-core`, `ruff` — required for tests/linting
+- `nmcli` (NetworkManager), required for the event-driven monitor
+- `python3` 3.10+, required for the metrics collector and the web UI
+- `shellcheck`, `bats-core`, `bashate`, `ruff` and `pytest` for tests and linting
 
 ```bash
-# Raspberry Pi OS
-sudo apt install shellcheck bats python3-pip
-pip3 install --user bashate ruff
+# Debian / Raspberry Pi OS
+sudo apt install shellcheck bats python3-venv
+python3 -m venv .venv
+.venv/bin/pip install bashate ruff -r src/web/requirements.txt
 ```
+
+Current Debian and Raspberry Pi OS refuse `pip install --user` outside a
+virtual environment (PEP 668), hence the venv. `.venv/` is gitignored.
 
 ### Project Structure
 
 ```
 linux-dual-wan-failover/
 ├── src/
-│   ├── lib/             # Sourced libraries (common, performance, network, routing)
-│   ├── services/        # Long-running daemons (Bash)
-│   └── collectors/      # Helper collectors (Python)
+│   ├── lib/             # Sourced Bash libraries
+│   ├── services/        # Daemons and the metrics collector (Bash, Python)
+│   ├── tools/           # Diagnostic tools
+│   └── web/             # Optional web UI (Flask) and its tests
 ├── plugins/
 │   ├── alerting/        # none / mattermost / webhook
 │   └── quota-providers/ # no-op / netgear-lm1200 / custom-template
@@ -47,14 +52,35 @@ linux-dual-wan-failover/
 1. **Fork** the repository on GitHub.
 2. **Clone** your fork.
 3. **Install dependencies** (see Prerequisites).
-4. **Run the test suite** to confirm a clean baseline:
-   ```bash
-   bats tests/unit/
-   shellcheck src/lib/*.sh src/services/*.sh
-   ```
+4. **Run the checks** below to confirm a clean baseline.
 
-You don't need a real dual-WAN router to develop — most logic is testable
+You don't need a real dual-WAN router to develop: most logic is testable
 through the `tests/mocks/` shims for `ip`, `nmcli`, and `ping`.
+
+### Running the Checks
+
+These are the commands CI runs; [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+is the reference if the two ever differ.
+
+```bash
+bats tests/unit/
+shellcheck --severity=warning --exclude=SC1091 --shell=bash \
+    src/lib/*.sh src/services/*.sh src/tools/*.sh src/web/install-failover-conf.sh \
+    plugins/alerting/*.sh plugins/quota-providers/custom-template/*.sh install.sh \
+    tests/helpers.bash tests/mocks/ip tests/mocks/nmcli tests/mocks/ping
+.venv/bin/bashate --ignore E006,E040 \
+    src/lib/*.sh src/services/*.sh src/tools/*.sh plugins/alerting/*.sh
+.venv/bin/ruff check src/web/ src/services/failover-metrics-collector.py \
+    plugins/quota-providers/netgear-lm1200/collect-quota.py
+.venv/bin/ruff format --check src/services/failover-metrics-collector.py \
+    plugins/quota-providers/netgear-lm1200/collect-quota.py
+.venv/bin/python -m pytest src/web/tests/ -q
+```
+
+`tests/unit/test_toolkit_logging.bats` is skipped unless `TOOLKIT_TEST_LIB`
+points to a checkout of
+[bash-production-toolkit](https://github.com/fidpa/bash-production-toolkit);
+see [`tests/README.md`](tests/README.md).
 
 ## How to Contribute
 
@@ -64,15 +90,20 @@ Before opening an issue, search existing issues to avoid duplicates. Good
 reports include:
 
 - A clear, descriptive title
+- The installed version (`cat /usr/local/lib/linux-dual-wan-failover/VERSION`)
 - Exact steps to reproduce
 - Expected vs. actual behaviour
-- Your environment: distro, Bash version, NetworkManager version, hardware
-- Relevant logs (`journalctl -u failover-monitor -n 200`)
-- Output of `ip route show` and `nmcli connection show` (sanitised)
+- Your environment: distro, Bash version, NetworkManager version, hardware,
+  which interfaces are primary and backup
+- Relevant logs from the time of the problem, for example
+  `journalctl -u failover-monitor -u route-guardian --since "<time>"`
+- Output of `ip -4 route show default` and `nmcli connection show` (sanitised)
+
+Security issues go through [`SECURITY.md`](SECURITY.md), not a public issue.
 
 ### Suggesting Features
 
-Open an issue with the feature-request template. Please include:
+Open an issue that describes:
 
 - The problem you're trying to solve
 - Your proposed solution
@@ -85,23 +116,29 @@ Open an issue with the feature-request template. Please include:
    ```bash
    git checkout -b feature/your-feature-name
    ```
-2. Make changes following the coding standards below.
-3. Run the test suite:
-   ```bash
-   bats tests/unit/
-   shellcheck src/**/*.sh
-   bashate src/**/*.sh
-   ruff check src/collectors/ plugins/quota-providers/netgear-lm1200/
-   ```
-4. Update documentation under `docs/` and add a `CHANGELOG.md` entry.
-5. Commit with a clear message.
-6. Open the PR with a description that explains _why_, not just _what_.
+2. Make changes following the coding standards below. Add or adjust tests
+   under `tests/unit/`; a new test should fail without your change.
+3. Run the checks (see [Running the Checks](#running-the-checks)).
+4. Update the documentation under `docs/` that describes the behaviour you
+   changed. Leave `CHANGELOG.md` alone; it is written at release time.
+5. Open the PR with a description that explains _why_, not just _what_, and
+   how you verified it (hardware, versions, what you tested).
+
+### What Happens to Your PR
+
+This repository ships exactly one commit per release, named after the version
+(for example `v0.15.4`), so pull requests are not merged. The maintainer
+reviews the change against the current `main` and carries it into the next
+release, sometimes adjusted or extended. The changelog entry for that release
+credits you with the PR number, and the PR is closed with a comment that
+links the release. Your commits don't appear in the history; your name and
+your PR do.
 
 ## Coding Standards
 
 ### Bash
 
-- Pass `shellcheck` cleanly (no warnings).
+- Pass `shellcheck` with the flags above (no warnings).
 - Header: `#!/usr/bin/env bash` + `set -uo pipefail` (services additionally
   use trap-based cleanup).
 - Always quote variables: `"$var"`, not `$var`.
@@ -114,7 +151,8 @@ Open an issue with the feature-request template. Please include:
 - Pass `ruff check`.
 - Type hints on public function signatures.
 - `pathlib` for paths; no `os.path.join` in new code.
-- Standard library only for collectors — keep dependency surface minimal.
+- Standard library only for the metrics collector, to keep the dependency
+  surface minimal.
 
 ### Documentation
 
@@ -122,29 +160,40 @@ Open an issue with the feature-request template. Please include:
 - Diataxis structure (`tutorial/`, `how-to/`, `reference/`, `explanation/`).
 - Every PR that adds or changes user-visible behaviour updates the relevant
   doc.
-- `CHANGELOG.md` follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## Plugin Contributions
 
 Quota-provider and alerting plugins are first-class contributions. To add a
 plugin for your modem or alerting system:
 
-1. Copy the matching `custom-template/` directory.
-2. Implement the contract (see `plugins/quota-providers/README.md` or
-   `plugins/alerting/README.md`).
-3. Add a `README.md` documenting the upstream API, auth flow, and any
-   firmware versions tested.
-4. Open a PR — plugins ship in a separate PR from core changes.
+1. Start from the existing code:
+   - **Quota provider:** copy `plugins/quota-providers/custom-template/` to a
+     new directory and implement the contract in
+     [`plugins/quota-providers/README.md`](plugins/quota-providers/README.md).
+   - **Alerting:** add a single `plugins/alerting/<name>.sh` next to
+     `webhook.sh` and implement the contract in
+     [`plugins/alerting/README.md`](plugins/alerting/README.md).
+2. Document the upstream API, auth flow, and any firmware versions tested:
+   in a `README.md` in the plugin directory for a quota provider, in the
+   header comment of the file for an alerting plugin.
+3. Open a PR; plugins ship in a separate PR from core changes.
 
 ## Release Process
 
-Maintainers handle releases using semantic versioning (MAJOR.MINOR.PATCH):
+Maintainers handle releases using semantic versioning (MAJOR.MINOR.PATCH).
+While the version is `0.x`:
 
-- **MAJOR**: breaking changes (config format, plugin contract)
-- **MINOR**: new features (new plugin slots, new metrics)
-- **PATCH**: bug fixes
+- **MINOR**: new features, new config variables, new metrics, changed
+  defaults, and breaking changes, which are called out under
+  *Upgrade notes* in [`CHANGELOG.md`](CHANGELOG.md)
+- **PATCH**: bug fixes and documentation
+
+`CHANGELOG.md` follows [Keep a Changelog](https://keepachangelog.com/). Each
+release is one commit and one tag; the GitHub release is published from the
+tag.
 
 ## Recognition
 
-Contributors are listed in the README. Thank you for making this project
-better!
+Everyone whose report or pull request shaped a release is named in that
+release's entry in [`CHANGELOG.md`](CHANGELOG.md). Thank you for making this
+project better!
