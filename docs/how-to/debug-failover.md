@@ -142,3 +142,48 @@ sudo journalctl -u failover-monitor -u route-guardian --since '5 minutes ago'
 ```
 
 Open a bug report with the full output.
+
+## IPv4 works but IPv6 does not
+
+An IPv6 address alone does not establish IPv6 Internet connectivity.
+A host may have unique-local or global-unicast addresses without an
+IPv6 default route.
+
+Inspect both WAN interfaces using the read-only diagnostic tool:
+
+```bash
+bash /usr/local/lib/linux-dual-wan-failover/tools/diagnose-dual-stack.sh \
+    eth0 wlan0
+```
+
+To include bounded, interface-bound ICMP probes:
+
+```bash
+sudo bash /usr/local/lib/linux-dual-wan-failover/tools/diagnose-dual-stack.sh \
+    --probe eth0 wlan0
+```
+
+Replace the interface names with those used by your deployment.
+
+The tool reports:
+
+- IPv4 and IPv6 default routes in the main routing table.
+- Unique-local and global-unicast IPv6 address candidates.
+- NetworkManager's IPv6 never-default policy, when available.
+- Effective route selection for representative IPv4 and IPv6 destinations.
+- Optional independent ICMP connectivity checks.
+
+A global-unicast address does not guarantee Internet connectivity.
+Likewise, an unsuccessful ICMP probe may reflect filtering rather than
+an outage.
+
+Different IPv4 and IPv6 outgoing interfaces may be intentional, but
+operators should check whether this matches their intended WAN policy.
+
+The tool does not modify routes, NetworkManager profiles, failover
+scores or service state. It does not implement IPv6 failover.
+
+Route lookups are snapshots for the selected destinations, not an
+exhaustive audit of all policy-routing rules or application traffic.
+
+Review and sanitise diagnostic output before posting it publicly.
