@@ -14,7 +14,10 @@
 # `nmcli device modify` changes the running settings without touching the
 # profile. NetworkManager then moves its own routes (measured with
 # NetworkManager 1.52: the new route is added before the old one is removed,
-# the address and the lease stay).
+# the address and the lease stay). The reapply also removes routes on the
+# device that NetworkManager did not configure, such as one added with
+# `ip route add`; routes in the profile's ipv4.routes are kept
+# (docs/how-to/preserve-modem-management.md).
 #
 # Needs log() from common.sh, which every service sources first.
 # This file is meant to be sourced, not executed.

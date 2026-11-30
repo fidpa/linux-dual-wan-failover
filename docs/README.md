@@ -15,6 +15,7 @@ This documentation follows the [Diataxis](https://diataxis.fr/) framework:
 | …debug a real failover incident | [how-to/debug-failover.md](how-to/debug-failover.md) |
 | …trace one failover across all services | [how-to/trace-failover.md](how-to/trace-failover.md) |
 | …test failover safely without breaking SSH | [how-to/safe-failover-testing.md](how-to/safe-failover-testing.md) |
+| …keep a modem's management address reachable during failover | [how-to/preserve-modem-management.md](how-to/preserve-modem-management.md) |
 | …add Mattermost alerts | [how-to/configure-mattermost.md](how-to/configure-mattermost.md) |
 | …track LTE quota | [how-to/configure-quota-tracking.md](how-to/configure-quota-tracking.md) |
 | …run the optional Web-UI | [how-to/configure-web-ui.md](how-to/configure-web-ui.md) |

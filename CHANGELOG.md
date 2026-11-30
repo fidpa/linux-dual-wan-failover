@@ -5,6 +5,47 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.6] - 2026-11-30: How-to for keeping a modem's management address reachable during failover
+
+A failover demotes the primary's default route to `PRIMARY_METRIC_DEMOTED`
+and leaves the primary link up. A host whose upstream modem has its
+management address in a network behind the primary gateway, not on the
+primary's own subnet, lost access to it while the backup was preferred: the
+traffic followed the backup's default route and the TCP connection to the
+management API timed out. A dedicated host route through the primary gateway
+restored it. Contributed by Christoph Komenda
+([@ChristophKomenda](https://github.com/ChristophKomenda)) in #8, measured on a
+Raspberry Pi 5 with Debian 13, NetworkManager and a smartphone hotspot as
+backup.
+
+Checking the guide against the code showed that a route added with
+`ip route add` does not survive the next failover or failback. Since 0.15.3,
+`nm_set_property` in `src/lib/nm-apply.sh` applies the metric change to the
+running connection with `nmcli device modify`. NetworkManager then reapplies
+the connection and removes routes on that device it did not configure itself.
+Routes in the profile's `ipv4.routes` are kept. Both were confirmed in a
+container with NetworkManager 1.52. This release changes documentation and a
+code comment only.
+
+### Added (documentation)
+
+- **A how-to explains how to keep a management address behind the primary
+  gateway reachable in both states.** `docs/how-to/preserve-modem-management.md`
+  covers diagnosis, a route in the NetworkManager profile and in the running
+  connection (`nmcli connection modify` plus `nmcli device modify`), verification
+  while the primary is preferred and after a failover, rollback, and the limits:
+  the primary gateway must forward to the management network, and the route
+  does not help when the primary link or the endpoint is down. It is linked from
+  `docs/README.md` and the documentation list in `README.md`.
+
+- **Routes added with `ip route add` on an uplink interface are removed when a
+  failover or failback changes the metric of the active connection.** This
+  applies to any route NetworkManager did not configure, not only management
+  routes, and has been the case since 0.15.3 (until then the metric change
+  touched only the stored profile). The how-to
+  and the header comment of `src/lib/nm-apply.sh` state it; routes that must
+  persist belong in the connection's `ipv4.routes`.
+
 ## [0.15.5] - 2026-11-28: CONTRIBUTING.md describes how pull requests are actually handled
 
 `CONTRIBUTING.md` had not changed since 0.3.0. Handling #1 to #7 showed that

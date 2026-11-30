@@ -450,6 +450,7 @@ roadmap.
 - [How-to: debug a failover](docs/how-to/debug-failover.md)
 - [How-to: trace one failover by Correlation-ID](docs/how-to/trace-failover.md)
 - [How-to: safe failover testing](docs/how-to/safe-failover-testing.md)
+- [How-to: keep modem management reachable during failover](docs/how-to/preserve-modem-management.md)
 - [Reference: architecture overview](docs/reference/architecture-overview.md)
 - [Reference: config variables](docs/reference/config.md)
 - [Reference: scoring algorithm](docs/reference/scoring.md)
