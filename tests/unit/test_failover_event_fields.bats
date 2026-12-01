@@ -135,3 +135,92 @@ for name, text in (("last_failover_duration_ms", "213"), ("last_failover_reason"
     [[ "$output" == *"Invalid duration value"* ]]
     [[ "$output" == *"ROW None | manual_failover"* ]]
 }
+
+# --- Route transaction failure injection -----------------
+
+@test "transaction: unavailable route lock prevents routing operations" {
+    load_safe_route_change
+
+    _acquire_route_lock() { return 1; }
+    backup_current_routes() {
+        echo "unexpected backup" >> "$CALLS"
+        return 1
+    }
+    execute_route_change() {
+        echo "unexpected execution" >> "$CALLS"
+        return 1
+    }
+
+    run safe_route_change wlan0 eth0
+
+    [ "$status" -eq 1 ]
+    [ ! -s "$CALLS" ]
+}
+
+@test "transaction: failed route backup releases the route lock" {
+    load_safe_route_change
+
+    backup_current_routes() { return 1; }
+
+    execute_route_change() {
+        echo "unexpected execution" >> "$CALLS"
+        return 1
+    }
+
+    run safe_route_change wlan0 eth0
+
+    [ "$status" -eq 1 ]
+    grep -qx 'release_route_lock' "$CALLS"
+    ! grep -q 'unexpected execution' "$CALLS"
+    ! grep -q 'last_failover_duration_ms' "$CALLS"
+}
+
+@test "transaction: missing gateway triggers rollback and releases locks" {
+    load_safe_route_change
+
+    get_gateway_for_interface() { return 1; }
+    rollback_route_change() {
+        echo "rollback" >> "$CALLS"
+    }
+
+    run safe_route_change wlan0 eth0
+
+    [ "$status" -eq 1 ]
+    [ "$(sed -n '1p' "$CALLS")" = "rollback" ]
+    [ "$(sed -n '2p' "$CALLS")" = "release_route_lock" ]
+    [ "$(sed -n '3p' "$CALLS")" = "release_failover_lockfile 0" ]
+    ! grep -q 'last_failover_duration_ms' "$CALLS"
+}
+
+@test "transaction: failed route verification triggers rollback" {
+    load_safe_route_change
+
+    verify_route_change() { return 1; }
+    rollback_route_change() {
+        echo "rollback" >> "$CALLS"
+    }
+
+    run safe_route_change wlan0 eth0
+
+    [ "$status" -eq 1 ]
+    grep -qx 'rollback' "$CALLS"
+    grep -qx 'release_route_lock' "$CALLS"
+    grep -qx 'release_failover_lockfile 0' "$CALLS"
+    ! grep -q 'last_failover_duration_ms' "$CALLS"
+}
+
+@test "transaction: execution failure rolls back before releasing the lock" {
+    load_safe_route_change
+
+    execute_route_change() { return 1; }
+    rollback_route_change() {
+        echo "rollback" >> "$CALLS"
+    }
+
+    run safe_route_change wlan0 eth0
+
+    [ "$status" -eq 1 ]
+    [ "$(sed -n '1p' "$CALLS")" = "rollback" ]
+    [ "$(sed -n '2p' "$CALLS")" = "release_route_lock" ]
+    [ "$(sed -n '3p' "$CALLS")" = "release_failover_lockfile 0" ]
+}
