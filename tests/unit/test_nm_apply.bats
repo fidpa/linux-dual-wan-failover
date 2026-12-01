@@ -238,3 +238,58 @@ load_swap() {
     grep -q 'nm_set_property "$connection" "$nm_iface" ipv4.route-metric "$expected_metric"' "${SRC_DIR}/services/route-guardian.sh"
     grep -q 'nm_set_property "$connection" "$LTE_INTERFACE" ipv4.never-default yes' "${SRC_DIR}/services/route-guardian.sh"
 }
+
+# --- Connection recovery and reactivation -----------------
+
+@test "recovery: applies the metric after the configured connection becomes active" {
+    MOCK_ACTIVE_ID=""
+    MOCK_ACTIVE_UUID=""
+
+    run nm_set_property WAN-Primary eth0 ipv4.route-metric 500
+
+    [ "$status" -eq 0 ]
+    ! grep -q '^nmcli device modify' "$CALLS"
+
+    MOCK_ACTIVE_ID="WAN-Primary"
+    MOCK_ACTIVE_UUID="00000000-0000-0000-0000-000000000001"
+
+    run nm_set_property WAN-Primary eth0 ipv4.route-metric 500
+
+    [ "$status" -eq 0 ]
+    grep -qx 'nmcli device modify eth0 ipv4.route-metric 500' "$CALLS"
+}
+
+@test "recovery: restores the normal metric on the active connection" {
+    run nm_set_property WAN-Primary eth0 ipv4.route-metric 500
+    [ "$status" -eq 0 ]
+
+    run nm_set_property WAN-Primary eth0 ipv4.route-metric 50
+    [ "$status" -eq 0 ]
+
+    [ "$(grep '^nmcli device modify' "$CALLS" | tail -1)" = \
+        "nmcli device modify eth0 ipv4.route-metric 50" ]
+}
+
+@test "recovery: repeated application keeps the requested metric" {
+    run nm_set_property WAN-Primary eth0 ipv4.route-metric 500
+    [ "$status" -eq 0 ]
+
+    run nm_set_property WAN-Primary eth0 ipv4.route-metric 500
+    [ "$status" -eq 0 ]
+
+    [ "$(grep -c '^nmcli device modify eth0 ipv4.route-metric 500$' "$CALLS")" -eq 2 ]
+}
+
+@test "recovery: a temporary device modification failure can recover" {
+    MOCK_DEV_RC=10
+
+    run nm_set_property WAN-Primary eth0 ipv4.route-metric 500
+    [ "$status" -eq 0 ]
+
+    MOCK_DEV_RC=0
+
+    run nm_set_property WAN-Primary eth0 ipv4.route-metric 500
+    [ "$status" -eq 0 ]
+
+    [ "$(grep -c '^nmcli device modify eth0 ipv4.route-metric 500$' "$CALLS")" -eq 2 ]
+}
