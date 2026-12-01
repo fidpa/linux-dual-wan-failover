@@ -1005,7 +1005,7 @@ class FailoverMetricsCollector:
             # NEW: Read actual failover duration from Bash script (millisecond-precision)
             actual_duration_ms = self._read_bash_failover_duration()
             actual_duration_seconds = (
-                (actual_duration_ms // 1000) if actual_duration_ms else None
+                (actual_duration_ms // 1000) if actual_duration_ms is not None else None
             )
 
             # Failover Event-ID (Correlation-ID) for the DB-row → service-logs pivot
@@ -1029,7 +1029,7 @@ class FailoverMetricsCollector:
                 )
 
             # Log both durations for clarity
-            if actual_duration_ms:
+            if actual_duration_ms is not None:
                 logger.info(
                     "%s - Actual: %dms, Inter-event: %sms",
                     event_type.upper(),
@@ -1044,7 +1044,7 @@ class FailoverMetricsCollector:
                 )
 
             # NEW: SLA check uses ACTUAL failover duration (not inter-event!)
-            if actual_duration_seconds and actual_duration_seconds > 5:
+            if actual_duration_ms is not None and actual_duration_ms > 5000:
                 alert_message = "*\\[Failover Metrics Collector\\]*\n\n"
                 alert_message += f"*SLA Violation:* Slow {event_type}\n"
                 alert_message += f"*Actual Duration:* {actual_duration_ms}ms ({actual_duration_seconds}s)\n"

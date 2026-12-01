@@ -135,3 +135,80 @@ for name, text in (("last_failover_duration_ms", "213"), ("last_failover_reason"
     [[ "$output" == *"Invalid duration value"* ]]
     [[ "$output" == *"ROW None | manual_failover"* ]]
 }
+
+@test "collector: SLA threshold uses milliseconds without truncation" {
+    mkdir -p "$TMPROOT/collector" "$TMPROOT/textfile"
+
+    run env \
+        STATE_DIRECTORY="$TMPROOT/collector" \
+        LOGS_DIRECTORY="$LOG_DIR" \
+        FAILOVER_CONFIG="$FAILOVER_CONF_PATH" \
+        python3 -I -c '
+import importlib.util
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location(
+    "collector", sys.argv[1]
+)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+mod.PROM_TEXTFILE_DIR = Path(sys.argv[2])
+
+collector = mod.FailoverMetricsCollector()
+
+for duration, expected in (
+    (None, False),
+    (0, False),
+    (4999, False),
+    (5000, False),
+    (5001, True),
+    (5999, True),
+    (6000, True),
+):
+    alerts = []
+
+    collector._read_bash_failover_duration = (
+        lambda: duration
+    )
+    collector._read_event_id = lambda: None
+    collector._read_failover_reason = lambda: None
+    collector._send_alert = alerts.append
+
+    collector.record_failover_event(
+        "failover",
+        "eth0",
+        "wlan0",
+        {},
+        {"primary_score": 0, "backup_score": 90},
+    )
+
+    assert bool(alerts) == expected, (
+        duration,
+        expected,
+        alerts,
+    )
+
+print("SLA boundary cases passed")
+' "$COLLECTOR" "$TMPROOT/textfile"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"SLA boundary cases passed"* ]]
+}
+
+@test "collector: zero duration remains a valid measurement" {
+    record_event '
+(state / "last_failover_duration_ms").write_text("0\n")
+'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ROW 0 |"* ]]
+
+    grep -q \
+        '^failover_actual_duration_milliseconds{.*} 0$' \
+        "$TMPROOT/textfile/failover_duration.prom"
+
+    grep -q \
+        '^failover_actual_duration_seconds{.*} 0$' \
+        "$TMPROOT/textfile/failover_duration.prom"
+}
