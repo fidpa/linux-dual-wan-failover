@@ -453,6 +453,7 @@ roadmap.
 - [How-to: configure Mattermost alerting](docs/how-to/configure-mattermost.md)
 - [How-to: configure quota tracking](docs/how-to/configure-quota-tracking.md)
 - [How-to: configure the Web-UI](docs/how-to/configure-web-ui.md)
+- [How-to: diagnose runtime WAN consistency](docs/how-to/diagnose-runtime.md)
 - [How-to: debug a failover](docs/how-to/debug-failover.md)
 - [How-to: trace one failover by Correlation-ID](docs/how-to/trace-failover.md)
 - [How-to: safe failover testing](docs/how-to/safe-failover-testing.md)
