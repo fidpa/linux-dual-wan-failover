@@ -235,11 +235,14 @@ ensure_failover_web_user() {
 install_web_app() {
     local web_lib="${LIB_DIR}/web"
     install -d -m 755 "${web_lib}"
-    cp -r "${REPO_ROOT}/src/web" "${web_lib}/src"
-    # The package import path is `web` — symlink for clarity:
-    #   /usr/local/lib/linux-dual-wan-failover/web/src/   ← real files
-    # gunicorn is started with --pythonpath .../web/src so `import web`
-    # picks up `.../web/src/web/...` as the package.
+    # The package import path is `web`: gunicorn runs with
+    # --pythonpath .../web/src, so the files must land in .../web/src/web/.
+    # `cp -r src/web DEST` copies *into* DEST only if DEST exists; on a fresh
+    # install it would create DEST as a flat copy, and `import web` fails.
+    # The copy overwrites but does not clean: files the operator adds there
+    # (static/vendor/htmx.min.js) survive a re-install.
+    install -d -m 755 "${web_lib}/src"
+    cp -r "${REPO_ROOT}/src/web" "${web_lib}/src/"
     if [[ ! -d "${web_lib}/venv" ]]; then
         python3 -m venv "${web_lib}/venv"
     fi

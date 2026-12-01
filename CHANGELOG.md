@@ -5,6 +5,54 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.1] - 2026-12-01: The Web-UI starts after a fresh install
+
+A fresh `install.sh --with-web-ui` on a Raspberry Pi 5 with Debian 13 and
+v0.16.1 left a `failover-web` service that failed with
+`ModuleNotFoundError: No module named 'web'`. Reported with a fix by
+Christoph Komenda ([@ChristophKomenda](https://github.com/ChristophKomenda))
+in #21, who confirmed `/health`, `/api/state` and `/api/history` after the
+fix. The cause dates back to v0.2.0, the release that introduced the
+installer step.
+
+### Fixed
+
+- **A first install with `--with-web-ui` now puts the Web-UI package where
+  `failover-web.service` imports it.** `install_web_app()` in `install.sh`
+  ran `cp -r src/web .../web/src`. `cp -r` copies into a target directory
+  only if it exists; on a fresh install `.../web/src` did not, so `cp`
+  created it as a flat copy (`web/src/wsgi.py` instead of
+  `web/src/web/wsgi.py`). gunicorn runs with `--pythonpath .../web/src` and
+  loads `web.wsgi:app`, so the service could not start. A second run of the
+  installer happened to copy into the then existing directory, which is the
+  layout the service expects. The installer now creates `.../web/src` first
+  and copies into it.
+
+  The copy still overwrites without cleaning the target first, so
+  `htmx.min.js`, which the operator drops into the installed
+  `static/vendor/`, survives a re-install.
+
+- **`docs/how-to/configure-web-ui.md` names the right target directory**,
+  `/usr/local/lib/linux-dual-wan-failover/web/src/web/`, instead of
+  `.../web/src/`. The comment above the copy in `install_web_app()` no longer
+  describes a symlink that the installer never created.
+
+### Added (tests)
+
+- **`tests/unit/test_web_install_layout.bats`** (two of its three cases from
+  #21) runs `install_web_app()` with a stubbed `python3 -m venv`: a fresh
+  install yields an importable `web` package, a second run does not nest it
+  twice, and a vendored file in `static/vendor/` survives a re-install. The
+  first case fails against v0.17.0.
+
+### Upgrade notes
+
+- **An existing install from v0.17.0 or earlier is repaired by running
+  `sudo ./install.sh --with-web-ui` again.** An install that already ran the
+  installer twice has the right layout. Either way the flat copy from the
+  first run stays in `.../web/src/` next to `.../web/src/web/`; the service
+  does not load it. Restart `failover-web` afterwards.
+
 ## [0.17.0] - 2026-12-01: One both-degraded alert per situation, with reminder and all-clear
 
 In the production installation the primary link was dead for about ten hours:

@@ -36,7 +36,8 @@ The flag adds these steps to the regular install:
 
 - Creates the `wan-state` and `failover-web` system groups + user
   (`failover-web` is in both, no shell, no home).
-- Copies `src/web/` to `/usr/local/lib/linux-dual-wan-failover/web/src/`.
+- Copies `src/web/` to `/usr/local/lib/linux-dual-wan-failover/web/src/web/`,
+  the package gunicorn imports as `web`.
 - Creates a venv at `/usr/local/lib/linux-dual-wan-failover/web/venv/`
   and installs `src/web/requirements.txt`.
 - Installs the validating config helper to
