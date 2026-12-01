@@ -117,3 +117,71 @@ ip() {
     [ "$status" -ne 0 ]
     [ -z "$output" ]
 }
+
+# --- Intermittent backup connectivity --------------------
+
+@test "recovery: unavailable backup becomes eligible after reconnect" {
+    MOCK_PRIMARY_UP=0
+    MOCK_BACKUP_UP=0
+
+    run emergency_restore_any_route
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+
+    MOCK_BACKUP_UP=1
+
+    run emergency_restore_any_route
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"via 172.20.10.1 dev wlan0 metric 200"* ]]
+}
+
+@test "recovery: backup without a gateway becomes eligible after DHCP" {
+    MOCK_PRIMARY_UP=0
+    MOCK_BACKUP_GW=""
+
+    run emergency_restore_any_route
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+
+    MOCK_BACKUP_GW="198.51.100.1"
+
+    run emergency_restore_any_route
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"via 198.51.100.1 dev wlan0 metric 200"* ]]
+}
+
+@test "recovery: disconnected backup is not used despite a known gateway" {
+    MOCK_PRIMARY_UP=0
+    MOCK_BACKUP_UP=0
+    MOCK_BACKUP_GW="198.51.100.1"
+
+    run emergency_restore_any_route
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "recovery: primary remains preferred while both links are available" {
+    MOCK_PRIMARY_UP=1
+    MOCK_BACKUP_UP=1
+
+    run emergency_restore_any_route
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"dev eth0 metric 50"* ]]
+    [[ "$output" != *"dev wlan0"* ]]
+}
+
+@test "recovery: observes a new backup gateway after reconnect" {
+    MOCK_PRIMARY_UP=0
+    MOCK_BACKUP_GW="192.0.2.1"
+
+    run emergency_restore_any_route
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"via 192.0.2.1 dev wlan0"* ]]
+
+    MOCK_BACKUP_GW="198.51.100.1"
+
+    run emergency_restore_any_route
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"via 198.51.100.1 dev wlan0"* ]]
+    [[ "$output" != *"192.0.2.1"* ]]
+}
