@@ -117,3 +117,51 @@ ip() {
     [ "$status" -ne 0 ]
     [ -z "$output" ]
 }
+
+# --- Route restoration failures --------------------------
+
+@test "recovery: failed primary route addition falls back to backup" {
+    ip() {
+        printf '%s\n' "$*"
+
+        if [[ "$*" == *"dev eth0"* ]]; then
+            return 2
+        fi
+
+        return 0
+    }
+
+    run emergency_restore_any_route
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"dev eth0 metric 50"* ]]
+    [[ "$output" == *"dev wlan0 metric 200"* ]]
+}
+
+@test "recovery: failed route additions on both WANs report failure" {
+    ip() {
+        printf '%s\n' "$*"
+        return 2
+    }
+
+    run emergency_restore_any_route
+
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"dev eth0"* ]]
+    [[ "$output" == *"dev wlan0"* ]]
+}
+
+@test "recovery: failed primary restoration does not use a disconnected backup" {
+    MOCK_BACKUP_UP=0
+
+    ip() {
+        printf '%s\n' "$*"
+        return 2
+    }
+
+    run emergency_restore_any_route
+
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"dev eth0"* ]]
+    [[ "$output" != *"dev wlan0"* ]]
+}

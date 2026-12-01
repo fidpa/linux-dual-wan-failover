@@ -238,3 +238,33 @@ load_swap() {
     grep -q 'nm_set_property "$connection" "$nm_iface" ipv4.route-metric "$expected_metric"' "${SRC_DIR}/services/route-guardian.sh"
     grep -q 'nm_set_property "$connection" "$LTE_INTERFACE" ipv4.never-default yes' "${SRC_DIR}/services/route-guardian.sh"
 }
+
+# --- Failed failback metric promotion ---------------------
+
+@test "failback: failed primary promotion restores the demoted metric" {
+    load_swap
+
+    export PRIMARY_IFACE=eth0
+    export PRIMARY_NM_CONNECTION=WAN-Primary
+    export MOCK_REPLACE_FAIL_METRIC=50
+
+    printf '%s\n' \
+        "default via 198.51.100.1 dev eth0 metric 500" \
+        "default via 192.0.2.1 dev wlan0 metric 200" \
+        > "$ROUTES"
+
+    run _swap_primary_metric 500 50
+
+    [ "$status" -eq 1 ]
+
+    grep -qx \
+        'default via 198.51.100.1 dev eth0 metric 500' \
+        "$ROUTES"
+
+    grep -qx \
+        'default via 192.0.2.1 dev wlan0 metric 200' \
+        "$ROUTES"
+
+    [ "$(grep '^nmcli device modify eth0' "$CALLS" | tail -1)" = \
+        'nmcli device modify eth0 ipv4.route-metric 500' ]
+}
