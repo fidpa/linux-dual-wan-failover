@@ -13,6 +13,7 @@ followed ``install.sh`` and the standard XDG-flavoured directory layout
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -220,22 +221,88 @@ DIAG_TOOLS: dict[str, str] = {
 }
 
 
-def _diag_interfaces() -> tuple[str, ...]:
-    """Resolve the diag interface whitelist from env.
+_CONF_KEYS = ("PRIMARY_IFACE", "BACKUP_IFACE", "FAILOVER_WEB_LABEL_PRIMARY", "FAILOVER_WEB_LABEL_BACKUP")
+_CONF_LINE_RE = re.compile(
+    r"""^\s*(?:export\s+)?(?P<key>""" + "|".join(_CONF_KEYS) + r""")\s*=\s*
+        (?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>[^\s#"']*))""",
+    re.VERBOSE,
+)
+# Kernel interface names: at most 15 characters (IFNAMSIZ - 1). A leading
+# dash is rejected because the name ends up as an argument to ping/mtr -I.
+_IFACE_RE = re.compile(r"^[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,14}$")
 
-    Order of precedence:
-      1. ``FAILOVER_WEB_DIAG_INTERFACES`` (comma-separated, explicit override)
-      2. ``PRIMARY_IFACE`` + ``BACKUP_IFACE`` (mirror the daemon's setup)
-      3. The kernel-name fallback ``("eth0", "lte0")``.
+
+def _conf_values() -> dict[str, str]:
+    """Return the interface names and UI labels as set in ``CONFIG_PATH``.
+
+    The daemons source failover.conf with bash (``load_failover_config()``
+    in src/lib/config.sh); the unit file passes neither interface names nor
+    labels, so this file is the only place the Web-UI can learn them from.
+    Plain assignments only, optionally with ``export``; bash last-wins. A
+    computed value (``$`` or a backtick) is not evaluated: it drops the key,
+    so the caller's fallback applies instead of the literal text. A missing
+    or unreadable file yields an empty dict.
+    """
+    try:
+        text = CONFIG_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        m = _CONF_LINE_RE.match(line)
+        if not m:
+            continue
+        key = m.group("key")
+        value = next((v for v in (m.group("dq"), m.group("sq"), m.group("bare")) if v is not None), "")
+        if "$" in value or "`" in value:
+            found.pop(key, None)
+        elif value:
+            found[key] = value.strip()
+    return found
+
+
+def _iface(name: str) -> str:
+    """Return ``name`` if it is a usable interface name, else an empty string."""
+    name = name.strip()
+    return name if _IFACE_RE.fullmatch(name) else ""
+
+
+def wan_interfaces() -> tuple[str, str]:
+    """Resolve (primary, backup) for the Web-UI.
+
+    Order of precedence per name:
+      1. ``PRIMARY_IFACE`` / ``BACKUP_IFACE`` in the Web-UI unit's
+         environment (drop-in)
+      2. the same variables in ``CONFIG_PATH`` (failover.conf), where the
+         daemons read them
+      3. the kernel-name fallback ``eth0`` / ``lte0``
+
+    A value that is not a valid interface name is skipped like an empty one.
+    """
+    conf = _conf_values()
+    primary = _iface(os.environ.get("PRIMARY_IFACE", "")) or _iface(conf.get("PRIMARY_IFACE", "")) or "eth0"
+    backup = _iface(os.environ.get("BACKUP_IFACE", "")) or _iface(conf.get("BACKUP_IFACE", "")) or "lte0"
+    return primary, backup
+
+
+def wan_labels() -> tuple[str, str]:
+    """Resolve the (primary, backup) UI labels: environment, failover.conf, then Primary/Backup."""
+    conf = _conf_values()
+    primary = os.environ.get("FAILOVER_WEB_LABEL_PRIMARY", "").strip() or conf.get("FAILOVER_WEB_LABEL_PRIMARY", "") or "Primary"
+    backup = os.environ.get("FAILOVER_WEB_LABEL_BACKUP", "").strip() or conf.get("FAILOVER_WEB_LABEL_BACKUP", "") or "Backup"
+    return primary, backup
+
+
+def _diag_interfaces() -> tuple[str, ...]:
+    """Resolve the diag interface whitelist.
+
+    ``FAILOVER_WEB_DIAG_INTERFACES`` (comma-separated) wins; otherwise the
+    two WAN interfaces from :func:`wan_interfaces`.
     """
     explicit = os.environ.get("FAILOVER_WEB_DIAG_INTERFACES", "")
     if explicit:
         return tuple(s.strip() for s in explicit.split(",") if s.strip())
-    primary = os.environ.get("PRIMARY_IFACE", "").strip()
-    backup = os.environ.get("BACKUP_IFACE", "").strip()
-    if primary or backup:
-        return tuple(i for i in (primary, backup) if i)
-    return ("eth0", "lte0")
+    return wan_interfaces()
 
 
 DIAG_INTERFACES: tuple[str, ...] = _diag_interfaces()
@@ -247,16 +314,15 @@ DIAG_MAX_OUTPUT_BYTES: int = 64 * 1024
 # ---------------------------------------------------------------------------
 #
 # Operators usually think in transport names ("DSL", "LTE") rather than in
-# kernel interface names. Override via env when the underlying transport
-# changes (e.g. fiber, 5G). Defaults are derived from the failover roles
+# kernel interface names. Set FAILOVER_WEB_LABEL_PRIMARY / _BACKUP in
+# failover.conf (or the environment) when the transport differs (e.g. fiber,
+# a phone hotspot). Defaults are derived from the failover roles
 # ("Primary", "Backup") so the UI is always coherent even before the
 # operator personalises the labels.
 
-PRIMARY_IFACE: str = os.environ.get("PRIMARY_IFACE", "eth0")
-BACKUP_IFACE: str = os.environ.get("BACKUP_IFACE", "lte0")
+PRIMARY_IFACE, BACKUP_IFACE = wan_interfaces()
 
-PRIMARY_LABEL: str = os.environ.get("FAILOVER_WEB_LABEL_PRIMARY", "Primary")
-BACKUP_LABEL: str = os.environ.get("FAILOVER_WEB_LABEL_BACKUP", "Backup")
+PRIMARY_LABEL, BACKUP_LABEL = wan_labels()
 
 INTERFACE_LABELS: dict[str, str] = {
     PRIMARY_IFACE: PRIMARY_LABEL,

@@ -205,3 +205,116 @@ MOCK
     [[ "$output" == *"IPv6 ICMP (wlan0): skipped (quota hard block active)"* ]]
     [[ "$output" == *"IPv4 ICMP (eth0): reachable"* ]]
 }
+
+# --- Additional diagnostic edge cases --------------------
+
+@test "diagnostics: rejects invalid interface names" {
+    run bash "$TOOL" "invalid interface" wlan0
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Invalid interface name"* ]]
+}
+
+@test "diagnostics: rejects option-like interface names" {
+    run bash "$TOOL" "-invalid" wlan0
+    [ "$status" -eq 1 ]
+}
+
+@test "diagnostics: rejects an incomplete interface pair" {
+    run bash "$TOOL" eth0
+    [ "$status" -eq 1 ]
+}
+
+@test "diagnostics: help describes optional active probes" {
+    run bash "$TOOL" --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"--probe"* ]]
+}
+
+@test "diagnostics: unavailable IPv6 lookup is not reported as divergence" {
+    export TEST_SCENARIO="missing"
+
+    run bash "$TOOL" eth0 wlan0
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"IPv6 route lookup: unavailable"* ]]
+    [[ "$output" != *"IPv4 and IPv6 select different interfaces"* ]]
+}
+
+@test "diagnostics: unavailable interface is not actively probed" {
+    run bash "$TOOL" --probe eth0 missing0
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Interface unavailable"* ]]
+    [[ "$output" != *"IPv4 ICMP (missing0)"* ]]
+    [[ "$output" != *"IPv6 ICMP (missing0)"* ]]
+}
+
+@test "diagnostics: distinguishes IPv6 route inspection errors" {
+    cat > "$BATS_TEST_TMPDIR/bin/ip" <<'MOCK'
+#!/usr/bin/env bash
+
+case "$*" in
+    "link show dev "*)
+        exit 0
+        ;;
+    "-6 route show default dev "*)
+        exit 2
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+MOCK
+
+    chmod +x "$BATS_TEST_TMPDIR/bin/ip"
+
+    run bash "$TOOL" eth0 wlan0
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"IPv6 route inspection failed"* ]]
+    [[ "$output" != *"IPv6 default route: absent"* ]]
+}
+
+@test "diagnostics: handles IPv6 address inspection failure" {
+    cat > "$BATS_TEST_TMPDIR/bin/ip" <<'MOCK'
+#!/usr/bin/env bash
+
+case "$*" in
+    "link show dev "*)
+        exit 0
+        ;;
+    "-6 -o addr show dev "*)
+        exit 2
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+MOCK
+
+    chmod +x "$BATS_TEST_TMPDIR/bin/ip"
+
+    run bash "$TOOL" eth0 wlan0
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"IPv6 address inspection failed"* ]]
+    [[ "$output" != *"IPv6 global-unicast candidate: absent"* ]]
+}
+
+@test "diagnostics: quota-blocked backup is not reported as unreachable" {
+    printf 'PRIMARY_IFACE=eth0\nBACKUP_IFACE=wlan0\n' \
+        > "$FAILOVER_CONF_PATH"
+
+    mkdir -p "$QUOTA_HARD_BLOCK_STATE_DIR"
+    : > "$QUOTA_HARD_BLOCK_STATE_DIR/quota-block.nft"
+
+    run bash "$TOOL" --probe
+
+    [ "$status" -eq 0 ]
+
+    [[ "$output" == \
+        *"IPv6 ICMP (wlan0): skipped (quota hard block active)"* ]]
+
+    [[ "$output" != \
+        *"IPv6 ICMP (wlan0): no reply"* ]]
+}

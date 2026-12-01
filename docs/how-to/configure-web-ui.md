@@ -84,6 +84,16 @@ The labels appear in the hero card, the button captions ("Manual Failback
 who read the dashboard are not the people who chose the kernel interface
 names.
 
+The Web-UI takes the interface names from the same file: `PRIMARY_IFACE`
+and `BACKUP_IFACE` decide which cards the labels belong to and which
+interfaces the diag tools may use. A variable of the same name in the
+unit's environment (a drop-in) overrides the file; without either, the
+Web-UI assumes `eth0` and `lte0`. It reads plain assignments only (with or
+without `export`) and evaluates nothing: a value with `$` or a backtick,
+or one that is not a valid interface name, counts as unset and the
+fallback applies. It reads the names at start, so restart `failover-web`
+after a change.
+
 ## 4. Wire alerting (optional)
 
 The Web-UI shares the alerting plugin contract documented in

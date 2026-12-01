@@ -20,7 +20,8 @@
 ## Why this exists
 
 If you self-host a Linux router/gateway with a primary uplink (DSL, fiber,
-cable, second wired ISP) plus a backup uplink (LTE/4G/5G modem, second WAN),
+cable, second wired ISP) plus a backup uplink (LTE/4G/5G modem, a smartphone
+hotspot, second WAN),
 you've probably hit one of these problems:
 
 - **`pfSense` / `UniFi UDM`** are mature and well-tested, but they want to own
@@ -59,6 +60,8 @@ documentation, and all of them can be tuned.
 **Perfect for:**
 
 - Homelab routers with a DSL/fiber/cable primary uplink and an LTE/4G/5G backup modem.
+- Small setups that use a smartphone's Wi-Fi hotspot as the backup uplink. The backup only has
+  to be a NetworkManager connection; it does not have to be a modem.
 - Self-hosters running Raspberry Pi OS (or any systemd + NetworkManager distro) as a gateway.
 - Network engineers who want a readable, production-tested reference implementation of
   event-driven WAN failover.
@@ -91,9 +94,24 @@ documentation, and all of them can be tuned.
 | Distribution | Architecture | Status |
 |---|---|---|
 | Raspberry Pi OS Bookworm | aarch64 | Tested in production (since August 2025) |
+| Debian 13 (trixie) | aarch64 | Tested by a contributor on a Raspberry Pi 5 (NetworkManager 1.52, smartphone hotspot as backup), full failover and failback cycles since 0.15.3 |
 | Other systemd + NetworkManager distros | any | Expected to work, untested |
 | Alpine Linux | any | Unsupported: no NetworkManager |
 | OpenWrt | any | Unsupported, use mwan3 instead |
+
+A smartphone hotspot as backup works through the same path as a modem: set
+`BACKUP_IFACE` to the Wi-Fi interface (for example `wlan0`) and
+`BACKUP_NM_CONNECTION` to the hotspot's NetworkManager connection. The
+Web-UI reads both names from the same file; `FAILOVER_WEB_LABEL_BACKUP`
+there renames the backup card. Three differences remain. The cellular score
+bonus (+15 at a raw score of 70 or more, see
+[scoring](docs/reference/scoring.md)) depends on the interface name matching
+`lte*` or `wwan*`, so a hotspot on `wlan0` does not get it. There is no quota
+provider for phones; the
+[custom template](plugins/quota-providers/custom-template/) is the starting
+point if the data cap should count. And route-guardian's alerts call the
+backup "LTE" in their text and in their type names (`LTE_ROUTE_MISSING`,
+`LTE_RECOVERED`), whatever the backup is.
 
 Failover covers IPv4 only. The services move IPv4 default routes and leave
 IPv6 routing untouched, so on a dual-stack uplink IPv6 traffic does not follow

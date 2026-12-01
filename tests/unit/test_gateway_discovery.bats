@@ -118,3 +118,22 @@ ip() {
     [ "$status" -ne 0 ]
     [ -z "$output" ]
 }
+
+# --- Unspecified IPv4 gateway (0.0.0.0) -------------------
+
+@test "gateway: rejects the unspecified IPv4 address" {
+    MOCK_DHCP="routers = 0.0.0.0"
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "gateway: falls back to DHCP when NetworkManager reports zero" {
+    MOCK_GATEWAY="0.0.0.0"
+    MOCK_DHCP="routers = 198.51.100.1"
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -eq 0 ]
+    [ "$output" = "198.51.100.1" ]
+}

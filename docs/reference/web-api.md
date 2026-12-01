@@ -273,7 +273,9 @@ Tool ∈ `{ping, dig, traceroute, mtr}`. Body:
 - `target` must match `^[A-Za-z0-9][A-Za-z0-9._\-:]{0,253}$` (no shell
   metacharacters).
 - `iface` is optional; it must be in `FAILOVER_WEB_DIAG_INTERFACES`
-  (defaults to `(PRIMARY_IFACE, BACKUP_IFACE)`).
+  (defaults to `PRIMARY_IFACE` and `BACKUP_IFACE`, taken from the
+  environment if set there, else from `failover.conf`, else `eth0` and
+  `lte0`).
 - `count` clamped to `[1, 10]`.
 
 Response is a Server-Sent Events stream:

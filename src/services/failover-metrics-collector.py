@@ -76,6 +76,8 @@ LAST_FAILOVER_REASON_FILE = Path(
     "/run/linux-dual-wan-failover/wan-state/last_failover_reason"
 )
 FAILOVER_STATE_MAX_AGE = 60  # seconds
+# A route change that takes longer than this triggers an SLA alert.
+SLA_MAX_DURATION_MS = 5000
 
 # RRD Configuration
 RRD_DIR = COLLECTOR_STATE_DIR / "rrd"
@@ -940,7 +942,7 @@ class FailoverMetricsCollector:
             self.last_active_interface = current_interface
             # Persist new state immediately after change
             self._persist_state(current_interface)
-            # NEW: Reset start time for next event
+            # Reset start time for next event
             self.event_start_timestamp = datetime.now()
             return event_type
 
@@ -990,7 +992,7 @@ class FailoverMetricsCollector:
 
         Side Effects:
             - Inserts event into SQLite failover_events table
-            - Sends Mattermost alert if duration > 5s (SLA violation)
+            - Sends an alert if the duration exceeds SLA_MAX_DURATION_MS (SLA violation)
             - Exports Prometheus metrics via _export_prometheus_failover_duration()
 
         Raises:
@@ -1002,10 +1004,10 @@ class FailoverMetricsCollector:
 
             primary_latency, backup_latency = self.latest_latency()
 
-            # NEW: Read actual failover duration from Bash script (millisecond-precision)
+            # Read actual failover duration from Bash script (millisecond-precision)
             actual_duration_ms = self._read_bash_failover_duration()
             actual_duration_seconds = (
-                (actual_duration_ms // 1000) if actual_duration_ms else None
+                (actual_duration_ms // 1000) if actual_duration_ms is not None else None
             )
 
             # Failover Event-ID (Correlation-ID) for the DB-row → service-logs pivot
@@ -1029,7 +1031,7 @@ class FailoverMetricsCollector:
                 )
 
             # Log both durations for clarity
-            if actual_duration_ms:
+            if actual_duration_ms is not None:
                 logger.info(
                     "%s - Actual: %dms, Inter-event: %sms",
                     event_type.upper(),
@@ -1043,22 +1045,27 @@ class FailoverMetricsCollector:
                     inter_event_ms,
                 )
 
-            # NEW: SLA check uses ACTUAL failover duration (not inter-event!)
-            if actual_duration_seconds and actual_duration_seconds > 5:
+            # SLA check uses the actual route-change duration (not inter-event),
+            # compared in milliseconds: whole seconds would let 5001-5999 ms pass.
+            if (
+                actual_duration_ms is not None
+                and actual_duration_ms > SLA_MAX_DURATION_MS
+            ):
                 alert_message = "*\\[Failover Metrics Collector\\]*\n\n"
                 alert_message += f"*SLA Violation:* Slow {event_type}\n"
-                alert_message += f"*Actual Duration:* {actual_duration_ms}ms ({actual_duration_seconds}s)\n"
+                alert_message += f"*Actual Duration:* {actual_duration_ms}ms\n"
                 alert_message += f"*From:* {from_iface}\n"
                 alert_message += f"*To:* {to_iface}\n"
-                alert_message += "*Expected:* <5s\n\n"
+                alert_message += f"*Expected:* at most {SLA_MAX_DURATION_MS}ms\n\n"
                 alert_message += (
                     f"_Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}_"
                 )
                 self._send_alert(alert_message)
                 logger.warning(
-                    "Slow %s detected: %ss (>5s SLA)",
+                    "Slow %s detected: %dms (SLA: at most %dms)",
                     event_type,
-                    actual_duration_seconds,
+                    actual_duration_ms,
+                    SLA_MAX_DURATION_MS,
                 )
 
             # Legacy compatibility: Keep failover_start_time for old code
@@ -1067,7 +1074,7 @@ class FailoverMetricsCollector:
             elif event_type == "failover":
                 self.failover_start_time = datetime.now()
 
-            # NEW: Insert with dual-duration columns
+            # Insert with dual-duration columns
             cursor.execute(
                 """
                 INSERT INTO failover_events
@@ -1105,7 +1112,7 @@ class FailoverMetricsCollector:
                 inter_event_ms,
             )
 
-            # NEW: Export Prometheus metrics with both durations
+            # Export Prometheus metrics with both durations
             self._export_prometheus_failover_duration(
                 event_type,
                 from_iface,

@@ -5,6 +5,94 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.1] - 2026-12-01: SLA alerts at millisecond precision, and the Web-UI takes interface names from failover.conf
+
+The metrics collector checked the five-second SLA of a route change after
+dividing the measured milliseconds down to whole seconds, so a route change
+that took 5001 to 5999 ms raised no alert. Reported with a fix by Christoph
+Komenda ([@ChristophKomenda](https://github.com/ChristophKomenda)) in #19. He
+also contributed regression tests in #15, #17, #18 and #20; the ones taken
+into this release are listed under "Added (tests)".
+
+Separately, the Web-UI learned the WAN interface names and the card labels
+only from its own environment, and the shipped `failover-web.service` sets
+none of them. A setup whose interfaces are not named `eth0` and `lte0`, such
+as a smartphone hotspot on `wlan0` as backup, got a diagnostics whitelist and
+a label mapping for interfaces it does not have. `FAILOVER_WEB_LABEL_PRIMARY`
+and `FAILOVER_WEB_LABEL_BACKUP` in `failover.conf`, where
+`docs/how-to/configure-web-ui.md` told operators to set them, had no effect.
+
+### Fixed
+
+- **A route change slower than 5000 ms now raises the SLA alert; until now it
+  had to reach 6000 ms.** `record_failover_event()` in
+  `src/services/failover-metrics-collector.py` compared
+  `actual_duration_ms // 1000` with 5. It now compares the milliseconds with
+  `SLA_MAX_DURATION_MS` (5000), which is a constant, not a config variable.
+  The alert and the log line state the duration in milliseconds; in whole
+  seconds, a 5500 ms alert would have read "(5s)" next to "Expected: <5s".
+
+- **A measured duration of 0 ms counts as a measurement.** The collector
+  treated 0 as "no duration" when it derived the seconds value, so
+  `failover_actual_duration_seconds` was not written for such an event, the
+  database column `duration_seconds` stayed `NULL` and the log said no Bash
+  duration was available. `safe_route_change()` in `src/lib/routing.sh`
+  rounds microseconds down, so a change under 1 ms yields 0.
+
+- **The Web-UI takes `PRIMARY_IFACE`, `BACKUP_IFACE` and the two
+  `FAILOVER_WEB_LABEL_*` labels from `failover.conf`.** `wan_interfaces()` and
+  `wan_labels()` in `src/web/config.py` read them from
+  `FAILOVER_WEB_CONFIG_PATH`, the file the daemons source. A variable of the
+  same name in the Web-UI unit's environment still takes precedence, and
+  without either the Web-UI falls back to `eth0`/`lte0` and `Primary`/`Backup`
+  as before. With `FAILOVER_WEB_DIAG_INTERFACES` unset, the diagnostics
+  whitelist follows the same two names.
+
+  Its limits: the Web-UI parses plain assignments, with or without `export`,
+  and evaluates nothing. A value that contains `$` or a backtick, or that is
+  not a valid interface name (at most 15 characters from `A-Z a-z 0-9 _ . : -`,
+  no leading dash), counts as unset, and the fallback applies. The names are
+  read at start, so `failover-web` needs a restart after a change.
+
+### Added (tests)
+
+- **Route transaction failure paths** (from #17): five cases in
+  `tests/unit/test_failover_event_fields.bats` cover `safe_route_change()`
+  when the route lock cannot be taken, the route backup fails, no gateway is
+  found, the execution fails or the verification fails: rollback, the order of
+  rollback and lock release, and that no duration is saved.
+- **Emergency route restoration** (from #18): three cases in
+  `tests/unit/test_gateway_recovery.bats` cover `emergency_restore_any_route()`
+  falling back to the backup after the primary route add fails, failing when
+  both adds fail, and not using a backup without link.
+- **Dual-stack diagnostic edge cases** (from #20): nine cases in
+  `tests/unit/test_dual_stack.bats` for invalid and option-like interface
+  names, an incomplete interface pair, `--help`, failed IPv6 route and address
+  inspection, an unavailable route lookup, an unavailable interface under
+  `--probe`, and the quota hard block.
+- **Unspecified gateway** (from #15): two cases in
+  `tests/unit/test_gateway_discovery.bats` for `0.0.0.0` from NetworkManager
+  (falls back to the DHCP router) and from DHCP (rejected).
+- **SLA boundary** (from #19): 4999, 5000, 5001, 5999 and 6000 ms, the alert
+  text, and a 0 ms duration, in `tests/unit/test_failover_event_fields.bats`.
+- **Web-UI interface names and labels**: 17 cases in
+  `src/web/tests/unit/test_config_ifaces.py`, including computed values,
+  `export` and invalid names.
+
+### Changed (documentation)
+
+- **The README covers a smartphone hotspot as backup.** "Why this exists" and
+  "Perfect for" name it, the Compatibility table lists Debian 13 (trixie) on a
+  Raspberry Pi 5 as tested by a contributor, and a paragraph says what to set
+  (`BACKUP_IFACE`, `BACKUP_NM_CONNECTION`, `FAILOVER_WEB_LABEL_BACKUP`) and
+  what differs from a modem: no cellular score bonus for an interface outside
+  `lte*` and `wwan*`, no quota provider for phones, and route-guardian alerts
+  that call the backup "LTE".
+- `docs/reference/metrics.md` names the 5000 ms limit and says that
+  `failover_actual_duration_seconds` is rounded down and not used for the
+  alert. `docs/how-to/configure-web-ui.md` and `docs/reference/web-api.md`
+  describe where the Web-UI takes the interface names from.
+
 ## [0.16.0] - 2026-12-01: A read-only dual-stack diagnostic, and the README states that failover is IPv4-only
 
 Maintenance and reboot checks on two Raspberry Pi 5 hosts (Debian 13,

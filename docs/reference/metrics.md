@@ -44,8 +44,8 @@ written. `install.sh` warns when `bc` or another runtime command is missing.
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `failover_actual_duration_milliseconds` | gauge | `event_type`, `from`, `to` | Duration of `safe_route_change()` in `src/lib/routing.sh`, from its start to the release of the route lock (route backup, metric swap and connectivity check). Written only when the route change went through failover-monitor and the collector saw it within 60 s; otherwise the metric is not written for that event and the database column `actual_failover_duration_ms` is `NULL`. If the value in whole seconds is above 5, the collector sends an alert through the configured alerting backend. |
-| `failover_actual_duration_seconds` | gauge | `event_type`, `from`, `to` | Same value in whole seconds. |
+| `failover_actual_duration_milliseconds` | gauge | `event_type`, `from`, `to` | Duration of `safe_route_change()` in `src/lib/routing.sh`, from its start to the release of the route lock (route backup, metric swap and connectivity check). Written only when the route change went through failover-monitor and the collector saw it within 60 s; otherwise the metric is not written for that event and the database column `actual_failover_duration_ms` is `NULL`. If the value is above 5000 ms, the collector sends an alert through the configured alerting backend. |
+| `failover_actual_duration_seconds` | gauge | `event_type`, `from`, `to` | Same value in whole seconds, rounded down (5999 ms is `5`). Not used for the alert. |
 | `failover_inter_event_seconds` | gauge | `event_type` | Time between consecutive failover events — low values mean flapping. |
 | `failover_last_duration_seconds` | gauge | (none) | Last failover duration of any type. Legacy, kept for existing dashboards. |
 

@@ -135,3 +135,173 @@ for name, text in (("last_failover_duration_ms", "213"), ("last_failover_reason"
     [[ "$output" == *"Invalid duration value"* ]]
     [[ "$output" == *"ROW None | manual_failover"* ]]
 }
+
+@test "collector: SLA threshold uses milliseconds without truncation" {
+    mkdir -p "$TMPROOT/collector" "$TMPROOT/textfile"
+
+    run env \
+        STATE_DIRECTORY="$TMPROOT/collector" \
+        LOGS_DIRECTORY="$LOG_DIR" \
+        FAILOVER_CONFIG="$FAILOVER_CONF_PATH" \
+        python3 -I -c '
+import importlib.util
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location(
+    "collector", sys.argv[1]
+)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+mod.PROM_TEXTFILE_DIR = Path(sys.argv[2])
+
+collector = mod.FailoverMetricsCollector()
+
+for duration, expected in (
+    (None, False),
+    (0, False),
+    (4999, False),
+    (5000, False),
+    (5001, True),
+    (5999, True),
+    (6000, True),
+):
+    alerts = []
+
+    collector._read_bash_failover_duration = (
+        lambda: duration
+    )
+    collector._read_event_id = lambda: None
+    collector._read_failover_reason = lambda: None
+    collector._send_alert = alerts.append
+
+    collector.record_failover_event(
+        "failover",
+        "eth0",
+        "wlan0",
+        {},
+        {"primary_score": 0, "backup_score": 90},
+    )
+
+    assert bool(alerts) == expected, (
+        duration,
+        expected,
+        alerts,
+    )
+    # The alert states the duration in ms; whole seconds read "5s" for 5999 ms.
+    if alerts:
+        assert f"*Actual Duration:* {duration}ms\n" in alerts[0], alerts
+        assert "5s" not in alerts[0], alerts
+
+print("SLA boundary cases passed")
+' "$COLLECTOR" "$TMPROOT/textfile"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"SLA boundary cases passed"* ]]
+}
+
+@test "collector: zero duration remains a valid measurement" {
+    record_event '
+(state / "last_failover_duration_ms").write_text("0\n")
+'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ROW 0 |"* ]]
+
+    grep -q \
+        '^failover_actual_duration_milliseconds{.*} 0$' \
+        "$TMPROOT/textfile/failover_duration.prom"
+
+    grep -q \
+        '^failover_actual_duration_seconds{.*} 0$' \
+        "$TMPROOT/textfile/failover_duration.prom"
+}
+
+# --- Route transaction failure injection -----------------
+
+@test "transaction: unavailable route lock prevents routing operations" {
+    load_safe_route_change
+
+    _acquire_route_lock() { return 1; }
+    backup_current_routes() {
+        echo "unexpected backup" >> "$CALLS"
+        return 1
+    }
+    execute_route_change() {
+        echo "unexpected execution" >> "$CALLS"
+        return 1
+    }
+
+    run safe_route_change wlan0 eth0
+
+    [ "$status" -eq 1 ]
+    [ ! -s "$CALLS" ]
+}
+
+@test "transaction: failed route backup releases the route lock" {
+    load_safe_route_change
+
+    backup_current_routes() { return 1; }
+
+    execute_route_change() {
+        echo "unexpected execution" >> "$CALLS"
+        return 1
+    }
+
+    run safe_route_change wlan0 eth0
+
+    [ "$status" -eq 1 ]
+    grep -qx 'release_route_lock' "$CALLS"
+    ! grep -q 'unexpected execution' "$CALLS"
+    ! grep -q 'last_failover_duration_ms' "$CALLS"
+}
+
+@test "transaction: missing gateway triggers rollback and releases locks" {
+    load_safe_route_change
+
+    get_gateway_for_interface() { return 1; }
+    rollback_route_change() {
+        echo "rollback" >> "$CALLS"
+    }
+
+    run safe_route_change wlan0 eth0
+
+    [ "$status" -eq 1 ]
+    [ "$(sed -n '1p' "$CALLS")" = "rollback" ]
+    [ "$(sed -n '2p' "$CALLS")" = "release_route_lock" ]
+    [ "$(sed -n '3p' "$CALLS")" = "release_failover_lockfile 0" ]
+    ! grep -q 'last_failover_duration_ms' "$CALLS"
+}
+
+@test "transaction: failed route verification triggers rollback" {
+    load_safe_route_change
+
+    verify_route_change() { return 1; }
+    rollback_route_change() {
+        echo "rollback" >> "$CALLS"
+    }
+
+    run safe_route_change wlan0 eth0
+
+    [ "$status" -eq 1 ]
+    grep -qx 'rollback' "$CALLS"
+    grep -qx 'release_route_lock' "$CALLS"
+    grep -qx 'release_failover_lockfile 0' "$CALLS"
+    ! grep -q 'last_failover_duration_ms' "$CALLS"
+}
+
+@test "transaction: execution failure rolls back before releasing the lock" {
+    load_safe_route_change
+
+    execute_route_change() { return 1; }
+    rollback_route_change() {
+        echo "rollback" >> "$CALLS"
+    }
+
+    run safe_route_change wlan0 eth0
+
+    [ "$status" -eq 1 ]
+    [ "$(sed -n '1p' "$CALLS")" = "rollback" ]
+    [ "$(sed -n '2p' "$CALLS")" = "release_route_lock" ]
+    [ "$(sed -n '3p' "$CALLS")" = "release_failover_lockfile 0" ]
+}
