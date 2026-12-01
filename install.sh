@@ -235,7 +235,8 @@ ensure_failover_web_user() {
 install_web_app() {
     local web_lib="${LIB_DIR}/web"
     install -d -m 755 "${web_lib}"
-    cp -r "${REPO_ROOT}/src/web" "${web_lib}/src"
+    install -d -m 755 "${web_lib}/src"
+    cp -r "${REPO_ROOT}/src/web" "${web_lib}/src/"
     # The package import path is `web` — symlink for clarity:
     #   /usr/local/lib/linux-dual-wan-failover/web/src/   ← real files
     # gunicorn is started with --pythonpath .../web/src so `import web`
