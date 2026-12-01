@@ -5,6 +5,82 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0] - 2026-12-01: One both-degraded alert per situation, with reminder and all-clear
+
+In the production installation the primary link was dead for about ten hours:
+the port on the upstream device kept a 1 Gbit/s link but passed no frames, so
+the primary got no DHCP lease. The backup score oscillated around
+`BOTH_DEGRADED_THRESHOLD` (25). Every time both scores were at or below the
+threshold, `handle_both_interfaces_degraded()` sent a critical alert, held back
+only by a fixed 300 s rate limit. The operator received 36 identical critical
+alerts (counted in the journal) for one unchanged situation. Replayed against
+the same journal, the logic in this release sends 10 messages instead.
+
+### Changed
+
+- **A both-degraded situation now raises one critical alert, then at most one
+  reminder per hour, and ends with an all-clear.** The first time both scores
+  are at or below `BOTH_DEGRADED_THRESHOLD`, `handle_both_interfaces_degraded()`
+  in `src/services/failover-monitor.sh` opens a situation and alerts at once.
+  While both links stay degraded, it sends a reminder at most once per
+  `BOTH_DEGRADED_ALERT_COOLDOWN` (default 3600 s); the reminder headline names
+  the time the situation began, with the date if that was before today. The
+  new `resolve_both_degraded_if_quiet()`, called at the start of
+  `check_failover_conditions()`, closes the situation with one message at info
+  level once a full interval has passed without both scores at or below the
+  threshold. The next degradation after that alerts at once again.
+
+  The end of the 300 s stabilization period after a both-degraded state is
+  deliberately not an all-clear: with an oscillating score it ends over and
+  over, and each all-clear would have been followed by a new alert.
+
+  Its limits: the intervals run on the monotonic clock (`get_monotonic_time()`),
+  so an NTP step after boot neither closes nor stretches a situation. The
+  situation lives in memory only, so after a restart of `failover-monitor` an
+  ongoing situation is alerted again at once. A `BOTH_DEGRADED_ALERT_COOLDOWN`
+  that is not a whole number or is below 60 falls back to 3600 with a warning
+  in the journal; leading zeros are read as decimal.
+
+- **The both-degraded alert text is English.** It read "Beide
+  WAN-Interfaces degraded!" and "System bleibt auf aktuellem WAN". It now
+  reads "FAILOVER ALERT: both WAN interfaces degraded" and "Staying on the
+  current WAN", and names the interfaces from `PRIMARY_IFACE` and
+  `BACKUP_IFACE` as before.
+
+### Added
+
+- **`BOTH_DEGRADED_ALERT_COOLDOWN`** (default 3600 s) in
+  `config/failover.conf.example` and `docs/reference/config.md`. The example
+  config now also lists `BOTH_DEGRADED_THRESHOLD` (default 25), which the
+  daemon read before but no example or reference page mentioned.
+
+- **Troubleshooting for a link that is up but gets no DHCP lease** in
+  `docs/how-to/debug-failover.md`: read the `rx_frames` counter from
+  `ethtool -S` twice, and test a laptop on the same cable before restarting
+  the router. `docs/how-to/configure-mattermost.md` gained a section on how
+  often `failover-monitor` alerts when both links are degraded.
+
+- **Tests**: `tests/unit/test_failover_monitor_both_degraded.bats` covers the
+  default, one alert per situation, the reminder with its start time and date,
+  the all-clear after a full quiet interval and its call from
+  `check_failover_conditions()`, a wall-clock step, the English text with the
+  configured interface names, and the fallback for invalid cooldown values
+  (10 cases, all failing against v0.16.1).
+
+### Upgrade notes
+
+- **Alert filters on the German text no longer match.** A chat rule or
+  mail filter on "Beide WAN-Interfaces" needs to match "both WAN interfaces
+  degraded" instead. The journal lines changed as well: "Mattermost alert sent
+  for both-interfaces-degraded scenario" is now "Alert sent for
+  both-interfaces-degraded scenario".
+
+- **Expect fewer critical messages and a new info message.** A situation that
+  used to repeat every 300 s now repeats once per hour and ends with an
+  all-clear. Setting `BOTH_DEGRADED_ALERT_COOLDOWN=300` shortens both the
+  reminder interval and the quiet interval before the all-clear; it does not
+  bring back the former behaviour exactly.
+
 ## [0.16.1] - 2026-12-01: SLA alerts at millisecond precision, and the Web-UI takes interface names from failover.conf
 
 The metrics collector checked the five-second SLA of a route change after

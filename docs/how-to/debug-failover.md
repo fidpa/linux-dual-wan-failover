@@ -79,6 +79,25 @@ curl -sS --interface lte0 --max-time 3 --connect-timeout 2 \
 # as a failure (999 ms), including a captive portal returning HTTP 200.
 ```
 
+## Link is up, but the interface gets no DHCP lease
+
+The primary shows a link at 1 Gbit/s, yet it gets no lease and scores 0. Check
+whether any frames arrive at all. The MAC counter counts without an IP address:
+
+```bash
+# rx_frames must rise; if it stands still, nothing arrives on layer 2
+ethtool -S eth0 | grep -E ' rx_frames| rx_crc_errors'; sleep 20; ethtool -S eth0 | grep ' rx_frames'
+```
+
+The counter name depends on the driver; `ethtool -S eth0 | grep -i rx` lists
+what yours offers. A counter that stands still means the device at the other
+end of the cable passes nothing on: no DHCP, no ARP, no broadcasts. A cable
+fault is unlikely on a gigabit link without CRC errors, because 1000BASE-T
+trains all four pairs in both directions. Before you restart the router, plug
+a laptop into the same cable: if it gets no lease either, the fault is on the
+upstream device, and a different port there is the next thing to try. A
+restart of the router ends every session and cannot fix a fault upstream.
+
 ## Routes look wrong
 
 ```bash

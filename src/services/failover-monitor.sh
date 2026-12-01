@@ -151,6 +151,28 @@ MIN_STABLE_DURATION="${MIN_STABLE_DURATION:-900}"  # 15 minutes in seconds (sync
 # v4.1.7: Both-interfaces-degraded threshold (triggers alert, not failover)
 BOTH_DEGRADED_THRESHOLD="${BOTH_DEGRADED_THRESHOLD:-25}"
 
+# One both-degraded situation gets one alert, then at most one reminder per
+# interval. It closes with an all-clear once a full interval has passed without
+# both scores at or below the threshold, so a score oscillating around the
+# threshold keeps one situation open instead of opening a new one per swing.
+BOTH_DEGRADED_ALERT_COOLDOWN="${BOTH_DEGRADED_ALERT_COOLDOWN:-3600}"
+
+# A value that is no whole number ("3600s") breaks the comparisons, so the
+# situation would never close and later situations would stay silent. Values
+# below 60 turn every check into an all-clear plus a new alert. Both fall back
+# to 3600 with a warning; leading zeros are read as decimal.
+_normalize_both_degraded_cooldown() {
+    if [[ ! "$BOTH_DEGRADED_ALERT_COOLDOWN" =~ ^[0-9]+$ ]] \
+        || [[ $((10#$BOTH_DEGRADED_ALERT_COOLDOWN)) -lt 60 ]]; then
+        log_warning "BOTH_DEGRADED_ALERT_COOLDOWN='$BOTH_DEGRADED_ALERT_COOLDOWN' is not a whole number of seconds >= 60, using 3600"
+        BOTH_DEGRADED_ALERT_COOLDOWN=3600
+    else
+        BOTH_DEGRADED_ALERT_COOLDOWN=$((10#$BOTH_DEGRADED_ALERT_COOLDOWN))
+    fi
+    return 0
+}
+_normalize_both_degraded_cooldown
+
 # v4.5.0: Critical packet loss threshold (bypasses score-based logic)
 CRITICAL_PACKET_LOSS="${CRITICAL_PACKET_LOSS:-50}"  # 50% packet loss = critical
 
@@ -185,9 +207,16 @@ SYS_CLASS_NET="${SYS_CLASS_NET:-/sys/class/net}"
 PROLONGED_BACKUP_ALERT_TIME="${PROLONGED_BACKUP_ALERT_TIME:-7200}"  # 2 hours on backup = alert
 PROLONGED_BACKUP_ALERT_INTERVAL="${PROLONGED_BACKUP_ALERT_INTERVAL:-14400}"  # Rate limit: 1 per 4h
 
-# v4.1.7: Rate limiting for degraded alerts (prevent alert spam)
-last_degraded_alert=0
+# Rate limit for the prolonged-backup alert (prevent alert spam)
 last_prolonged_backup_alert=0
+
+# Both-degraded situation. Intervals use the monotonic clock, so an NTP step
+# after boot neither closes nor stretches a situation; the wall-clock values
+# are for the alert text only.
+both_degraded_since=0            # wall clock: start of the open situation, 0 = none open
+both_degraded_last_seen=0        # wall clock: last check with both scores <= BOTH_DEGRADED_THRESHOLD
+both_degraded_last_seen_mono=0   # monotonic: same moment
+last_degraded_alert_mono=0       # monotonic: last alert or reminder
 
 # State variables
 declare -gA connection_scores
@@ -207,7 +236,7 @@ both_interfaces_down=0  # NEW (v4.1.1 #5): State machine for both-down scenario
 last_primary_recovery_time=0  # NEW (v4.3.1): Timestamp when PRIMARY last became healthy (for MIN_STABLE_DURATION)
 
 # ============================================================================
-# MODULE MAP — 19 Funktionen in 6 Gruppen
+# MODULE MAP — 20 Funktionen in 6 Gruppen
 # ============================================================================
 #
 # 1. STATE ACCESSORS — set -u sichere Getter für assoziative Arrays (→ Zeile 313)
@@ -228,7 +257,8 @@ last_primary_recovery_time=0  # NEW (v4.3.1): Timestamp when PRIMARY last became
 #    process_instant_failover_request()    USR1-Verarbeitung mit frischen Scores (Cache invalidiert)
 #    refresh_interface_scores()            Zentraler Score-Refresh für beide Interfaces
 #    handle_both_interfaces_down()         Beide Scores = 0 → Degraded Mode, Counter-Reset
-#    handle_both_interfaces_degraded()     Beide ≤ 25 → Rate-Limited Alert, Stabilisierung
+#    handle_both_interfaces_degraded()     Both ≤ 25 → one alert per situation, reminders, stabilization
+#    resolve_both_degraded_if_quiet()      All-clear after BOTH_DEGRADED_ALERT_COOLDOWN without a finding
 #
 # 4. FAILOVER EXECUTION — Route-Wechsel, Packet-Loss-Bypass, Orchestrierung (→ Zeile 635)
 #    perform_failover()                    Anti-Flapping + safe_route_change + State-Update
@@ -813,7 +843,8 @@ handle_both_interfaces_down() {
 }
 
 # v4.2.0 ARCHITECTURE REVIEW FIX #2: Handle both interfaces degraded with stabilization period
-# Sends rate-limited Mattermost alert, maintains current WAN, saves timestamp for recovery delay
+# Alerts once per situation (reminder at most every BOTH_DEGRADED_ALERT_COOLDOWN),
+# maintains current WAN, saves timestamp for recovery delay
 handle_both_interfaces_degraded() {
     local eth0_score="$1"
     local lte0_score="$2"
@@ -828,24 +859,41 @@ handle_both_interfaces_degraded() {
     current_time=$(date +%s)
     save_state "last_both_degraded" "$current_time"
 
-    # Rate-limited Mattermost alert (max 1 per 5 minutes)
-    local time_since_alert
-    time_since_alert=$((current_time - last_degraded_alert))
+    local now_mono
+    now_mono=$(get_monotonic_time)
 
-    if [[ $time_since_alert -ge 300 ]]; then
-        # Send notification via common.sh (includes Mattermost if configured)
+    local opened=0
+    if (( both_degraded_since == 0 )); then
+        both_degraded_since="$current_time"
+        opened=1
+    fi
+    both_degraded_last_seen="$current_time"
+    both_degraded_last_seen_mono="$now_mono"
+
+    local time_since_alert
+    time_since_alert=$((now_mono - last_degraded_alert_mono))
+
+    if (( opened == 1 )) || [[ $time_since_alert -ge $BOTH_DEGRADED_ALERT_COOLDOWN ]]; then
+        local headline
+        if (( opened == 1 )); then
+            headline="FAILOVER ALERT: both WAN interfaces degraded"
+        else
+            headline="FAILOVER ALERT (reminder): both WAN interfaces degraded since $(_both_degraded_clock "$both_degraded_since")"
+        fi
+        # Send notification via common.sh (includes the alerting plugin if configured)
         send_notification \
-            "FAILOVER ALERT: Beide WAN-Interfaces degraded!
+            "$headline
 ${PRIMARY_IFACE}: $eth0_score/100
 ${BACKUP_IFACE}: $lte0_score/100
-System bleibt auf aktuellem WAN ($current_wan).
-Threshold: $BOTH_DEGRADED_THRESHOLD" \
+Staying on the current WAN ($current_wan).
+Threshold: $BOTH_DEGRADED_THRESHOLD
+Next reminder in $((BOTH_DEGRADED_ALERT_COOLDOWN / 60)) min at the earliest, all-clear after $((BOTH_DEGRADED_ALERT_COOLDOWN / 60)) min without a finding." \
             "critical"
 
-        last_degraded_alert="$current_time"
-        log_info "Mattermost alert sent for both-interfaces-degraded scenario"
+        last_degraded_alert_mono="$now_mono"
+        log_info "Alert sent for both-interfaces-degraded scenario"
     else
-        log_debug "Mattermost alert suppressed (rate limit: $((300 - time_since_alert))s remaining)"
+        log_debug "Both-degraded alert suppressed (cooldown: $((BOTH_DEGRADED_ALERT_COOLDOWN - time_since_alert))s remaining)"
     fi
 
     # v4.2.0 FIX #2: Reset counters to avoid stale state decisions
@@ -855,6 +903,42 @@ Threshold: $BOTH_DEGRADED_THRESHOLD" \
     consecutive_failures[$BACKUP_IFACE]=0
     consecutive_recoveries[$BACKUP_IFACE]=0
     return 0
+}
+
+# Closes the both-degraded situation only after a full BOTH_DEGRADED_ALERT_COOLDOWN
+# without both scores at or below the threshold. The 300 s stabilization exit in
+# check_failover_conditions() is no signal for that: with an oscillating score it
+# ends again and again, and every all-clear would be followed by the next alert.
+resolve_both_degraded_if_quiet() {
+    [[ $both_degraded_since -gt 0 ]] || return 0
+
+    local now_mono
+    now_mono=$(get_monotonic_time)
+    [[ $((now_mono - both_degraded_last_seen_mono)) -ge $BOTH_DEGRADED_ALERT_COOLDOWN ]] || return 0
+
+    send_notification \
+        "FAILOVER: all clear, both WAN interfaces no longer degraded at the same time.
+Situation from $(_both_degraded_clock "$both_degraded_since") to $(_both_degraded_clock "$both_degraded_last_seen"), no finding since.
+Active WAN: $current_wan" \
+        "info"
+    log_info "Both-degraded situation resolved (since=$both_degraded_since, last_seen=$both_degraded_last_seen)"
+
+    both_degraded_since=0
+    both_degraded_last_seen=0
+    both_degraded_last_seen_mono=0
+    last_degraded_alert_mono=0
+    return 0
+}
+
+# Wall-clock time for the both-degraded alert text: HH:MM for today, with the
+# date for anything earlier, so a situation that crossed midnight reads right.
+_both_degraded_clock() {
+    local ts="$1"
+    if [[ "$(date -d "@$ts" +%F)" == "$(date +%F)" ]]; then
+        date -d "@$ts" +%H:%M
+    else
+        date -d "@$ts" '+%Y-%m-%d %H:%M'
+    fi
 }
 
 # ============================================================================
@@ -1077,6 +1161,8 @@ check_failover_conditions() {
     eth0_score=$(get_connection_score "$PRIMARY_IFACE")
     local lte0_score
     lte0_score=$(get_connection_score "$BACKUP_IFACE")
+
+    resolve_both_degraded_if_quiet
 
     # On the backup while the quota hard block is active → back to the primary
     # at once. nftables drops the backup traffic, so every minute there is a

@@ -39,6 +39,7 @@ Arrays (`CHECK_IPS=(...)`) are read by the bash side only.
 | Failback gating | `MIN_FAILBACK_SCORE`, `MIN_BACKUP_TIME`, `MIN_STABLE_DURATION`, `STABILITY_RESET_THRESHOLD` | no (sane defaults) |
 | Latency / loss | `DSL_LATENCY_*`, `LTE_LATENCY_*`, `PACKET_LOSS_*` | no (sane defaults) |
 | Alerting plugin | `ALERTING_BACKEND`, `ALERTING_PLUGIN_DIR`, `ALERTING_PLUGIN_PATH`, `ALERT_RATE_LIMIT_SECONDS` | no (default: `none`; route-guardian repeats an alert type at most every 300 s) |
+| Both-degraded alert | `BOTH_DEGRADED_THRESHOLD`, `BOTH_DEGRADED_ALERT_COOLDOWN` | no (default: alert when both scores are at or below 25; one alert per situation, a reminder at most every 3600 s, an all-clear after 3600 s without a finding; a cooldown below 60 s falls back to 3600 s; see [How often failover-monitor alerts](../how-to/configure-mattermost.md#how-often-failover-monitor-alerts-when-both-links-are-degraded)) |
 | Quota plugin | `QUOTA_PROVIDER`, `QUOTA_SNAPSHOT_PATH`, `QUOTA_SNAPSHOT_MAX_STALE_SEC`, `QUOTA_CAP_TIER_*` | no (default: `none`) |
 | Quota hard block | `QUOTA_HARD_BLOCK`, `QUOTA_HARD_BLOCK_PCT`, `QUOTA_HARD_BLOCK_ALLOW`, `QUOTA_HARD_BLOCK_STATE_DIR`, `QUOTA_BLOCK_NOTIFY_INTERVAL` | no (default: off; needs a quota provider; "failover blocked" alert at most every 3600 s) |
 | Hardware | `HARDWARE_TEMP_BACKEND` | no (default: `none`) |

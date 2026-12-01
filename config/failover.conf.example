@@ -221,6 +221,17 @@ ALERTING_PLUGIN_PATH=
 # (a missing route would otherwise alert on every 10 s check).
 ALERT_RATE_LIMIT_SECONDS=300
 
+# failover-monitor sends a critical alert when both scores are at or below
+# BOTH_DEGRADED_THRESHOLD. It does not fail over then; it stays on the
+# current WAN.
+BOTH_DEGRADED_THRESHOLD=25
+# One alert per both-degraded situation, then at most one reminder per this
+# many seconds. The all-clear (severity info) follows once a full interval has
+# passed without both scores at or below the threshold, so a score oscillating
+# around the threshold does not open a new situation on every swing. A value
+# below 60 or no whole number falls back to 3600 with a journal warning.
+BOTH_DEGRADED_ALERT_COOLDOWN=3600
+
 # ============================================================================
 # Plugins — backup-link quota provider (optional)
 # ============================================================================

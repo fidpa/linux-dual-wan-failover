@@ -27,7 +27,8 @@ sudo chown root:root /etc/linux-dual-wan-failover/mattermost.env
 
 ## Wire it into the services
 
-Two services send alerts: `failover-monitor` (failovers, failbacks) and
+Two services send alerts: `failover-monitor` (failovers, failbacks, both links
+degraded) and
 `route-guardian` (missing or duplicate routes, both WANs down). Add the env
 file to both, or the one without it drops its alerts silently:
 
@@ -89,3 +90,21 @@ route is back, it sends one recovery message with the downtime, counted from
 the first alert. Losing both default routes at once is reported as one
 `BOTH_WANS_DOWN` alert at critical level. There is no grace period: the first
 occurrence is alerted at once.
+
+## How often failover-monitor alerts when both links are degraded
+
+When both scores are at or below `BOTH_DEGRADED_THRESHOLD` (default 25),
+`failover-monitor` stays on the current WAN and sends a critical alert. One
+situation gets one alert, sent at once. While both links stay degraded, a
+reminder follows at most once per `BOTH_DEGRADED_ALERT_COOLDOWN` (default
+3600 s), with the time the situation began in the headline. Once a full
+interval has passed without both scores at or below the threshold, one
+all-clear message at info level closes the situation; the next degradation
+alerts at once again.
+
+A backup score that oscillates around the threshold while the primary is dead
+does not restart the situation on every swing. The intervals run on the
+monotonic clock, so an NTP step after boot neither closes nor stretches a
+situation. A cooldown below 60 s or no whole number falls back to 3600 s with
+a warning in the journal. The state lives in memory: after a restart of
+`failover-monitor`, an ongoing situation is alerted again at once.
