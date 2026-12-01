@@ -95,6 +95,12 @@ documentation, and all of them can be tuned.
 | Alpine Linux | any | Unsupported: no NetworkManager |
 | OpenWrt | any | Unsupported, use mwan3 instead |
 
+Failover covers IPv4 only. The services move IPv4 default routes and leave
+IPv6 routing untouched, so on a dual-stack uplink IPv6 traffic does not follow
+a failover. `src/tools/diagnose-dual-stack.sh` shows where IPv4 and IPv6 leave
+the host; see
+[IPv4 works but IPv6 does not](docs/how-to/debug-failover.md#ipv4-works-but-ipv6-does-not).
+
 ## How it works
 
 Four cooperating systemd services:

@@ -65,7 +65,7 @@ orchestrator.
 | Last failover reason | `/run/linux-dual-wan-failover/wan-state/last_failover_reason` | word, e.g. `critical_packet_loss` | failover-monitor (before `active_wan`) | metrics-collector (`reason`, if younger than 60 s) |
 | Manual action | `/run/linux-dual-wan-failover/wan-state/manual_action.json` | JSON | failover-web (optional) | failover-monitor (30 s freshness + request-ID dedup) |
 | Quota snapshot | `/var/lib/linux-dual-wan-failover/quota-snapshot.json` | JSON (schema in `plugins/quota-providers/_schema/`) | quota provider | failover-monitor, quota-hard-block |
-| Quota hard block | `/var/lib/linux-dual-wan-failover-quota-block/quota-block.nft` | nftables script; exists = blocked | quota-hard-block (opt-in, timer) | nftables (include), failover-monitor, nmcli-failover-monitor, failover-web |
+| Quota hard block | `/var/lib/linux-dual-wan-failover-quota-block/quota-block.nft` | nftables script; exists = blocked | quota-hard-block (opt-in, timer) | nftables (include), failover-monitor, nmcli-failover-monitor, failover-web, diagnose-dual-stack.sh |
 
 The lockfile uses `PID_TIMESTAMP` rather than a bare touch-file because of
 a real-world incident where a crashed nmcli-failover-monitor left a stale

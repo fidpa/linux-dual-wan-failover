@@ -33,7 +33,7 @@ Recommended (but optional):
 /usr/local/lib/linux-dual-wan-failover/
 ├── lib/                  # sourced libraries
 ├── services/             # daemons (Bash + Python)
-├── tools/                # operator CLIs (trace-failover.sh)
+├── tools/                # operator CLIs (trace-failover.sh, diagnose-dual-stack.sh)
 ├── plugins/
 │   ├── alerting/
 │   └── quota-providers/

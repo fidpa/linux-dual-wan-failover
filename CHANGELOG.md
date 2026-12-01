@@ -5,6 +5,75 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] - 2026-12-01: A read-only dual-stack diagnostic, and the README states that failover is IPv4-only
+
+Maintenance and reboot checks on two Raspberry Pi 5 hosts (Debian 13,
+NetworkManager 1.52.1, Ethernet primary, smartphone hotspot as backup, 0.15.6)
+showed working IPv4 while IPv6 addresses existed without an IPv6 default route.
+On one host the backup profile had `ipv6.never-default=yes`. Nothing in the
+failover path was broken, but nothing reported the state either.
+
+Reading the code behind it showed that the gap is wider than these two hosts.
+Failover moves IPv4 default routes only: no service, library or plugin calls
+`ip -6`. On a dual-stack uplink, IPv6 traffic keeps the route the kernel and
+NetworkManager gave it, so it does not follow a failover. The documentation
+never said so. Contributed by Christoph Komenda
+([@ChristophKomenda](https://github.com/ChristophKomenda)) in #9; the four
+extensions listed below were added before the release.
+
+### Added
+
+- **`src/tools/diagnose-dual-stack.sh` shows, per WAN interface, whether IPv4
+  and IPv6 have a way out, and which interface the kernel picks for each.** It
+  reports IPv4 and IPv6 default routes in the main table, global-unicast and
+  unique-local IPv6 addresses, NetworkManager's `ipv6.never-default` for the
+  active profile, and the interface `ip route get` selects for `1.1.1.1` and
+  `2606:4700:4700::1111`, with a notice when the two differ. `--probe` adds one
+  interface-bound ICMP probe per address family and interface (one packet,
+  `-W 2 -w 4`). The tool is read-only: it changes no route, profile, state file
+  or service. `install.sh` installs it with the other tools under
+  `/usr/local/lib/linux-dual-wan-failover/tools/`.
+
+  Its limits: route lookups are snapshots for these two destinations, not an
+  audit of policy routing; a failed ICMP probe can be filtering rather than an
+  outage; and a global address does not prove Internet reachability.
+
+- **Without arguments, the tool inspects `PRIMARY_IFACE` and `BACKUP_IFACE`
+  from `failover.conf`.** It reads the file through `load_failover_config()`
+  in `src/lib/config.sh`, without the Web-UI overrides. Two interface names on
+  the command line override the config. If neither is available, it exits 1
+  and says so.
+
+- **The tool reports an active quota hard block and skips the backup probes
+  while it lasts.** With the block active, nftables drops everything leaving
+  `BACKUP_IFACE` except `QUOTA_HARD_BLOCK_ALLOW`, for IPv4 and IPv6 alike, so
+  both probes would fail by design. The check is the one
+  `_backup_quota_blocked()` in `src/lib/performance.sh` uses: the existence of
+  `quota-block.nft` under `QUOTA_HARD_BLOCK_STATE_DIR`. Probes on an interface
+  other than `BACKUP_IFACE` run as usual.
+
+- **The notice "global IPv6 address without IPv6 default route" appears only
+  for a global-unicast address.** An interface that carries only unique-local
+  addresses (`fc00::/7`) is not expected to have an IPv6 default route and gets
+  no notice.
+
+- **Tests:** `tests/unit/test_dual_stack.bats` with 14 cases against mocked
+  `ip`, `nmcli` and `ping`. The test environment points `FAILOVER_CONF_PATH`
+  and `QUOTA_HARD_BLOCK_STATE_DIR` into a temp directory, so it never reads the
+  host's config or quota state.
+
+### Added (documentation)
+
+- **The README states under Compatibility that failover covers IPv4 only**
+  and that IPv6 traffic does not follow a failover on a dual-stack uplink.
+- **`docs/how-to/debug-failover.md` has a section "IPv4 works but IPv6 does
+  not"** with the calls, what the tool reports, and its limits. It is linked
+  from the README and from `docs/README.md`.
+- `docs/how-to/install-from-source.md` lists the tool in the install layout;
+  `docs/explanation/state-file-ownership.md` and
+  `docs/reference/architecture-overview.md` list it as a reader of
+  `quota-block.nft`.
+
 ## [0.15.6] - 2026-11-30: How-to for keeping a modem's management address reachable during failover
 
 A failover demotes the primary's default route to `PRIMARY_METRIC_DEMOTED`

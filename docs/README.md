@@ -14,6 +14,7 @@ This documentation follows the [Diataxis](https://diataxis.fr/) framework:
 | …install on production from source | [how-to/install-from-source.md](how-to/install-from-source.md) |
 | …debug a real failover incident | [how-to/debug-failover.md](how-to/debug-failover.md) |
 | …trace one failover across all services | [how-to/trace-failover.md](how-to/trace-failover.md) |
+| …find out why IPv6 does not follow a failover | [how-to/debug-failover.md#ipv4-works-but-ipv6-does-not](how-to/debug-failover.md#ipv4-works-but-ipv6-does-not) |
 | …test failover safely without breaking SSH | [how-to/safe-failover-testing.md](how-to/safe-failover-testing.md) |
 | …keep a modem's management address reachable during failover | [how-to/preserve-modem-management.md](how-to/preserve-modem-management.md) |
 | …add Mattermost alerts | [how-to/configure-mattermost.md](how-to/configure-mattermost.md) |
