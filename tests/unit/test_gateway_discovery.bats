@@ -118,3 +118,77 @@ ip() {
     [ "$status" -ne 0 ]
     [ -z "$output" ]
 }
+
+# --- Dynamic gateway rediscovery --------------------------
+
+@test "gateway: observes changed NetworkManager gateway data" {
+    MOCK_GATEWAY="192.0.2.1"
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -eq 0 ]
+    [ "$output" = "192.0.2.1" ]
+
+    MOCK_GATEWAY="198.51.100.1"
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -eq 0 ]
+    [ "$output" = "198.51.100.1" ]
+}
+
+@test "gateway: observes changed DHCP router options" {
+    MOCK_DHCP="routers = 192.0.2.1"
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -eq 0 ]
+    [ "$output" = "192.0.2.1" ]
+
+    MOCK_DHCP="routers = 198.51.100.1"
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -eq 0 ]
+    [ "$output" = "198.51.100.1" ]
+}
+
+@test "gateway: no stale gateway is returned after lease information disappears" {
+    MOCK_DHCP="routers = 192.0.2.1"
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -eq 0 ]
+
+    MOCK_DHCP=""
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "gateway: discovery recovers after temporary NetworkManager failure" {
+    MOCK_NM_FAILURE=1
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -ne 0 ]
+
+    MOCK_NM_FAILURE=0
+    MOCK_DHCP="routers = 198.51.100.1"
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -eq 0 ]
+    [ "$output" = "198.51.100.1" ]
+}
+
+@test "gateway: rejects the unspecified IPv4 address" {
+    MOCK_DHCP="routers = 0.0.0.0"
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "gateway: falls back to DHCP when NetworkManager reports zero" {
+    MOCK_GATEWAY="0.0.0.0"
+    MOCK_DHCP="routers = 198.51.100.1"
+
+    run get_gateway_for_interface wlan0
+    [ "$status" -eq 0 ]
+    [ "$output" = "198.51.100.1" ]
+}
