@@ -214,15 +214,16 @@ Restart the failover-monitor daemon. Rate-limited to one call per 5 minutes.
 | Auth         | CSRF token (double-submit cookie)         |
 | Rate limit   | 1 call / 300 s per IP                     |
 | Audit log    | `restart_monitor_requested`, `restart_monitor_succeeded` / `restart_monitor_failed` |
+| Alert        | `WARN_FAILOVER`, on success and on failure |
 
 **Success (200)**
 ```json
 {"status": "ok", "detail": "failover-monitor.service restarted."}
 ```
 
-**Error (500)**
+**Error (500)**, carrying the result of `systemctl restart`:
 ```json
-{"error": "restart_failed", "status": "...", "error": "..."}
+{"error": "restart_failed", "ok": false, "returncode": 1, "stdout": "", "stderr": "..."}
 ```
 
 ### `PUT /api/config`

@@ -745,6 +745,9 @@ get_interface_http_time() {
 #
 # Args:    $1 = interface (eth0, lte0, ...)
 #          $2 = test_domain (default: google.com)
+#          $3 = resolver (optional): 8.8.8.8 queries only dns.google, 1.1.1.1
+#               only cloudflare-dns.com. Empty tries both in order and takes
+#               the first that answers.
 # Echo:    integer DNS latency in ms, or 999 on failure
 # Endpoints (each with --resolve bootstrap to bypass system-resolver dependency):
 #   1. https://dns.google/resolve            (8.8.8.8, 8.8.4.4)
@@ -762,11 +765,12 @@ get_interface_http_time() {
 measure_dns_doh() {
     local interface="$1"
     local test_domain="${2:-google.com}"
+    local resolver="${3:-}"
     local timeout="${DNS_TIMEOUT:-3}"
 
     # Soft rollback: DNS_TEST_METHOD=dig switches to legacy path
     if [[ "${DNS_TEST_METHOD:-doh}" == "dig" ]]; then
-        _measure_dns_dig_legacy "$interface" "$test_domain"
+        _measure_dns_dig_legacy "$interface" "$test_domain" "${resolver:-8.8.8.8}"
         return $?
     fi
 
@@ -783,10 +787,19 @@ measure_dns_doh() {
     fi
 
     # Endpoint list: host|path|bootstrap_ips_csv
-    local endpoints=(
-        "dns.google|/resolve|8.8.8.8,8.8.4.4"
-        "cloudflare-dns.com|/dns-query|1.1.1.1,1.0.0.1"
-    )
+    local google="dns.google|/resolve|8.8.8.8,8.8.4.4"
+    local cloudflare="cloudflare-dns.com|/dns-query|1.1.1.1,1.0.0.1"
+    local endpoints
+    case "$resolver" in
+        "")      endpoints=("$google" "$cloudflare") ;;
+        8.8.8.8) endpoints=("$google") ;;
+        1.1.1.1) endpoints=("$cloudflare") ;;
+        *)
+            log "ERROR" "Unknown DoH resolver '$resolver' (expected 8.8.8.8 or 1.1.1.1)" >&2
+            echo "999"
+            return 1
+            ;;
+    esac
 
     local endpoint host path bootstrap
     for endpoint in "${endpoints[@]}"; do
@@ -1260,9 +1273,9 @@ EOF
 # Measure detailed DNS performance metrics across multiple resolvers (DoH-based)
 # Returns JSON with success rates, failure categorization, resolver comparison.
 # Note: ISP-resolver removed (does not speak DoH); SQLite ISP column will be NULL
-# for new rows. The resolver labels remain "8.8.8.8"/"1.1.1.1" for schema
-# continuity, even though internally measure_dns_doh contacts dns.google /
-# cloudflare-dns.com.
+# for new rows. The resolver labels "8.8.8.8"/"1.1.1.1" select the DoH endpoint
+# (dns.google / cloudflare-dns.com) without falling back to the other one, so
+# each column measures the resolver it is named after.
 measure_dns_detailed() {
     local interface="$1"
     local domain="${2:-google.com}"
@@ -1294,7 +1307,7 @@ measure_dns_detailed() {
             ((total_queries++)) || true
 
             local query_time
-            query_time=$(measure_dns_doh "$interface" "$domain")
+            query_time=$(measure_dns_doh "$interface" "$domain" "$resolver")
 
             if [[ "$query_time" != "999" ]]; then
                 ((successful_queries++)) || true

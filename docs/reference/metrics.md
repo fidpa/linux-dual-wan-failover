@@ -56,7 +56,7 @@ written. `install.sh` warns when `bc` or another runtime command is missing.
 | `dns_success_rate_percent` | gauge | `interface` | Share of successful DNS queries. |
 | `dns_failures_total` | counter | `interface`, `type` | Failures split by `timeout` and `servfail`. |
 | `dns_quality_score` | gauge | `interface` | DNS-specific 0–100 score. |
-| `dns_resolver_time_milliseconds` | gauge | `interface` | Resolution time per resolver. |
+| `dns_resolver_time_milliseconds` | gauge | `interface`, `resolver`, `resolver_ip` | Resolution time per resolver: `google` (`8.8.8.8`) via `dns.google`, `cloudflare` (`1.1.1.1`) via `cloudflare-dns.com`, each measured only against its own DoH endpoint. |
 
 ### WAN quality (`wan_quality.prom`)
 

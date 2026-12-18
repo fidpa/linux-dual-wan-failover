@@ -7,14 +7,14 @@
 #     python3 -m venv .venv
 #     .venv/bin/pip install -r src/web/requirements.txt
 #
-# Versions are pinned to the latest stable line on the 3.x branch as of
-# the v0.2.0 release. Re-pin during a security audit; nothing here has
-# unstable APIs.
+# Runtime lower bounds sit at the first release without an advisory known
+# at the last audit, so an install does not resolve to one of those. Raise
+# them during a security audit; nothing here has unstable APIs.
 
-Flask>=3.1,<4.0
+Flask>=3.1.3,<4.0
 gunicorn>=23.0,<26.0
-Jinja2>=3.1,<4.0       # Flask brings this in transitively; pinned for SLSA hashing
-Werkzeug>=3.1,<4.0     # likewise transitive
+Jinja2>=3.1.6,<4.0     # Flask brings this in transitively; pinned for SLSA hashing
+Werkzeug>=3.1.9,<4.0   # likewise transitive
 
 # Test-only (kept here for `pip install -r requirements.txt` simplicity in
 # CI). Production installs should use `pip install --no-deps` or split this

@@ -5,6 +5,76 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.2] - 2026-12-18: Each DNS resolver column measures its own resolver, and a successful restart reports success
+
+Two readings did not match what had happened. The detailed DNS metrics named
+two resolvers, `8.8.8.8` and `1.1.1.1`, but both were measured against
+`dns.google` as long as it answered. And `POST /api/restart-monitor` answered
+500 `restart_failed` even when `systemctl restart` had succeeded. Both were
+found by reading the code.
+
+### Fixed
+
+- **The `cloudflare` DNS time now comes from Cloudflare.**
+  `measure_dns_detailed()` in `src/lib/network.sh` labeled its two columns by
+  resolver but did not pass the resolver on, so `measure_dns_doh()` asked
+  `dns.google` first for both and `cloudflare-dns.com` only as a fallback.
+  `measure_dns_doh()` now takes the resolver as an optional third argument:
+  `8.8.8.8` queries only `dns.google`, `1.1.1.1` only `cloudflare-dns.com`,
+  and any other value returns `999` with an error. Callers that pass no
+  resolver, including the connectivity test of the failover monitor, keep
+  the fallback from one endpoint to the other. With `DNS_TEST_METHOD=dig`
+  the detailed measurement now queries both addresses too, instead of
+  `8.8.8.8` twice. The DoH path had this behavior since v0.1.1.
+
+- **A successful restart from the Web-UI is reported as a success.**
+  `api_restart_monitor()` in `src/web/app.py` compared a `status` field that
+  `restart_target_service()` does not return; the result carries a boolean
+  `ok`. Every call since v0.9.0 therefore took the failure branch: the API
+  answered 500, and the audit log recorded `restart_monitor_failed`. A
+  failure now names `stderr` or the return code in the alert.
+
+- **The restart alerts use a severity that the alerting plugins know.** They
+  were sent as `WARNING_SERVICE` and `INFO_SERVICE`, which are not part of
+  the `INFO_FAILOVER` / `WARN_FAILOVER` / `CRIT_FAILOVER` contract. Both
+  cases now send `WARN_FAILOVER`.
+
+### Changed
+
+- **The Web-UI requires dependency versions without a known advisory.**
+  `src/web/requirements.txt` raises the lower bounds to `Flask>=3.1.3`,
+  `Jinja2>=3.1.6` and `Werkzeug>=3.1.9`. A fresh install already resolved to
+  current releases; an existing venv that holds an older version is upgraded
+  by the next `install.sh --with-web-ui`.
+
+#### Documentation corrected against the code
+
+- `docs/reference/metrics.md` lists all three labels of
+  `dns_resolver_time_milliseconds` (`interface`, `resolver`, `resolver_ip`).
+- `docs/reference/web-api.md` shows the actual 500 body of
+  `POST /api/restart-monitor` and names its alert type.
+- `README.md` and `docs/how-to/install-from-source.md` name the Web-UI among
+  the parts that need Python 3.10+, and the `venv` module it needs.
+
+### Added (tests)
+
+- **`tests/unit/test_dns_resolvers.bats`** checks the endpoint that each
+  resolver argument queries, with a stubbed `curl`.
+- **`src/web/tests/integration/test_api_restart_monitor.py`** covers the
+  success, failure and rate-limit responses of `POST /api/restart-monitor`.
+
+### Upgrade notes
+
+- **`dns_success_rate_percent` and `dns_quality_score` can drop on a network
+  that blocks one of the two DoH endpoints.** Before, the other endpoint
+  answered in its place and the rate stayed high. Now the queries of the
+  blocked resolver count as failures: with one endpoint unreachable the rate
+  is 50 and the score 20. Neither value feeds the failover decision.
+- **The `cloudflare` time series and the `cloudflare_dns_time_ms` column can
+  step on the day of the upgrade.** Earlier values were usually Google's.
+- **Run `sudo ./install.sh` again, with `--with-web-ui` if you use the
+  Web-UI, and restart `failover-web` afterwards.**
+
 ## [0.17.1] - 2026-12-01: The Web-UI starts after a fresh install
 
 A fresh `install.sh --with-web-ui` on a Raspberry Pi 5 with Debian 13 and

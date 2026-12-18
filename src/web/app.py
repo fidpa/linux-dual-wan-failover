@@ -428,17 +428,20 @@ def create_app() -> Flask:
         """Restart the failover-monitor daemon (rate-limited to 1/5min)."""
         audit_log.emit("restart_monitor_requested", payload={})
         result = service_controller.restart_failover_monitor()
-        if result.get("status") != "ok":
+        # restart_target_service() reports success as a boolean "ok" next to
+        # returncode/stdout/stderr; there is no "status" field to compare.
+        if not result.get("ok"):
             audit_log.emit("restart_monitor_failed", result="error", payload=result)
+            reason = result.get("stderr") or f"returncode {result.get('returncode')}"
             dispatcher.send(
-                "WARNING_SERVICE",
-                f"Restart-monitor failed via web-ui: {result.get('error', 'unknown')}",
+                "WARN_FAILOVER",
+                f"Restart-monitor failed via web-ui: {reason}",
             )
             return jsonify({"error": "restart_failed", **result}), 500
 
         audit_log.emit("restart_monitor_succeeded", result="ok", payload=result)
         dispatcher.send(
-            "INFO_SERVICE",
+            "WARN_FAILOVER",
             "failover-monitor restarted via web-ui",
         )
         return jsonify({"status": "ok", "detail": "failover-monitor.service restarted."})
