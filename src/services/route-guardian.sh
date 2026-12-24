@@ -108,6 +108,7 @@ readonly REPAIR_FAILURE_COUNTER="${STATE_DIR}/route-guardian-failure.count"
 # Alert configuration
 readonly ALERT_STATE_DIR="${STATE_DIR}/alerts"
 readonly ALERT_EVENTS_DIR="${ALERT_STATE_DIR}/events"
+readonly RG_ALERT_OUTBOX="${ALERT_STATE_DIR}/outbox"  # undelivered alerts, see common.sh
 readonly PREVENTIVE_ALERT_COOLDOWN=1800  # 30 minutes between preventive alerts
 # Minimum seconds between two alerts of the same type (see rg_alert)
 ALERT_RATE_LIMIT_SECONDS="${ALERT_RATE_LIMIT_SECONDS:-300}"
@@ -216,7 +217,7 @@ export LOG_TO_STDOUT="${LOG_TO_STDOUT:-false}"
 # ============================================================================
 #
 # 1. ALERT DELIVERY — plugin delivery, event bookkeeping, preventive alerts, logging
-#    _rg_deliver()                       Hand one alert to send_notification() (async)
+#    _rg_deliver()                       Queue one alert and send it in the background
 #    rg_alert()                          Alert with per-type rate limit, opens an event
 #    rg_recovery_alert()                 Recovery for an open event, with its downtime
 #    send_preventive_alert()             Präventive Alerts mit 30min Cooldown
@@ -271,16 +272,20 @@ export LOG_TO_STDOUT="${LOG_TO_STDOUT:-false}"
 # ALERT DELIVERY
 # ============================================================================
 
-# Delivery goes through common.sh's send_notification(), which loads the
+# Delivery goes through common.sh's alert queue, which loads the
 # ALERTING_BACKEND plugin. This file must not define send_alert or
-# send_recovery_alert: send_alert is the plugin contract, and
-# send_notification() loads the plugin only while no send_alert exists, then
-# calls send_alert. Until v0.11.0 this file defined both, so the plugin was
-# never loaded and every alert called back into this file in an endless chain
-# of background calls that delivered nothing.
+# send_recovery_alert: send_alert is the plugin contract, and common.sh loads
+# the plugin only while no send_alert exists, then calls send_alert. Until
+# v0.11.0 this file defined both, so the plugin was never loaded and every
+# alert called back into this file in an endless chain of background calls
+# that delivered nothing.
+#
+# The alert is stored before the first attempt and stays queued until the
+# plugin reports delivery, so the markers below only mean "handed over". The
+# monitor loop repeats failed attempts.
 #
 # Level: CRITICAL -> critical, recoveries and completed repairs -> info,
-# everything else -> warning. Runs in the background so a slow webhook never
+# everything else -> warning. Sends in the background so a slow webhook never
 # holds up the guardian loop.
 _rg_deliver() {
     local level="$1"
@@ -292,12 +297,13 @@ _rg_deliver() {
     [[ -n "$details" ]] && text+=$'\n'"$details"
     text+=$'\n\n'"_$(date '+%Y-%m-%d %H:%M:%S') | $(hostname)_"
 
-    send_notification "$text" "$level" >/dev/null 2>&1 &
+    queue_notification "${alert_type//[^A-Za-z0-9_]/_}" "$text" "$level"
+    flush_alert_outbox &
     return 0
 }
 
 # Event bookkeeping, one marker file per alert type under ALERT_EVENTS_DIR:
-# content = epoch second the event opened, mtime = last alert sent. A marker
+# content = epoch second the event opened, mtime = last alert queued. A marker
 # turns a repeat of the same alert within ALERT_RATE_LIMIT_SECONDS into a log
 # line, and lets rg_recovery_alert() report the downtime. No grace period: the
 # first occurrence is alerted at once. Bookkeeping runs in the caller's process,
@@ -377,7 +383,7 @@ rg_recovery_alert() {
         [[ "$opened" =~ ^[0-9]+$ ]] || opened=$now
         rm -f "$marker" 2>/dev/null || true
         [[ "$reported" == "true" ]] && continue
-        log_message "INFO" "ALERT" "Sending recovery alert for $t (downtime: $(( now - opened ))s)"
+        log_message "INFO" "ALERT" "Queueing recovery alert for $t (downtime: $(( now - opened ))s)"
         _rg_deliver "info" "RECOVERY_${t}" "$message" \
             "${details:+$details$'\n'}Downtime: $(( now - opened ))s"
         reported=true
@@ -413,7 +419,7 @@ send_preventive_alert() {
 
     # Update preventive alert timestamp
     sfu_write_file "$(date +%s)" "$alert_file"
-    log_message "INFO" "PREVENTIVE" "Preventive alert sent: $alert_type"
+    log_message "INFO" "PREVENTIVE" "Preventive alert queued: $alert_type"
     return 0
 }
 
@@ -1989,6 +1995,7 @@ case "${1:-monitor}" in
         ;;
     "repair")
         log_message "INFO" "MANUAL" "Manual repair triggered"
+        init_alert_outbox "$RG_ALERT_OUTBOX"
         comprehensive_route_health_check
         exit 0
         ;;
@@ -1998,6 +2005,11 @@ case "${1:-monitor}" in
 
         # Registriere Script für Änderungs-Erkennung
         script_watch_init "${BASH_SOURCE[0]}"
+
+        # Alerts the previous run could not deliver, above all
+        # PREFLIGHT_CRITICAL, after which the service exits.
+        init_alert_outbox "$RG_ALERT_OUTBOX"
+        flush_alert_outbox &
 
         # v3.3.0: Enhanced pre-flight checks with LTE graceful degradation
         enhanced_preflight_checks
@@ -2015,15 +2027,19 @@ case "${1:-monitor}" in
 
             comprehensive_route_health_check
 
+            # Repeats failed deliveries; the route lock is free again here
+            flush_alert_outbox &
+
             # Prüfe ob Script geändert wurde — exit 0 triggert systemd Restart
             script_watch_check "$_rg_iteration"
 
             # Best Practice 2025: Interruptible sleep that continues after SIGHUP
             # sleep would exit on SIGHUP, causing service failure
             sleep "$CHECK_INTERVAL" &
+            # Waits for the sleep only. A bare `wait` would add the webhook
+            # timeout to every cycle with a failed delivery; bash reaps
+            # finished background jobs without it.
             wait $! || true  # Continue even if interrupted by signal
-            # v3.5.0: Reap zombie processes from backgrounded alert calls
-            wait 2>/dev/null || true
         done
         # Reached only via the _rg_shutdown flag (SIGTERM/SIGINT trap)
         log_message "INFO" "SYSTEM" "Route Guardian monitor loop ended (clean shutdown)"

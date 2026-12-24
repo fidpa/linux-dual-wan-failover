@@ -36,6 +36,9 @@ discipline that doesn't require any locking on the read side.
 | `/var/lib/linux-dual-wan-failover-quota-block/quota-block.nft` | `quota-hard-block` (opt-in; exists = blocked) | nftables (`include`), `failover-monitor`, `nmcli-failover-monitor`, `failover-web`, `diagnose-dual-stack.sh` |
 | `/var/lib/linux-dual-wan-failover-quota-block/last_days_left` | `quota-hard-block` | `quota-hard-block` (only; billing-cycle detection) |
 | `/var/lib/linux-dual-wan-failover/route-guardian/state.json` | `route-guardian` | route-guardian (only) |
+| `/var/lib/linux-dual-wan-failover/route-guardian/alerts/outbox/` | `route-guardian` (alerts not delivered yet, one file per alert type) | route-guardian (only) |
+| `/var/lib/linux-dual-wan-failover/failover-monitor/alert-outbox/` | `failover-monitor` (same) | failover-monitor (only) |
+| `/var/lib/linux-dual-wan-failover-quota-block/alert-outbox/` | `quota-hard-block` (same) | quota-hard-block (only) |
 | `/var/lib/linux-dual-wan-failover/failover-metrics-collector/failover-events.db` | `failover-metrics-collector` | metrics-collector (only) |
 
 ## These files do not survive a service restart

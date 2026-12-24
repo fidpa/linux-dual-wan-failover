@@ -30,12 +30,16 @@ sudo chown root:root /etc/linux-dual-wan-failover/mattermost.env
 Two services send alerts: `failover-monitor` (failovers, failbacks, both links
 degraded) and
 `route-guardian` (missing or duplicate routes, both WANs down). Add the env
-file to both, or the one without it drops its alerts silently:
+file to both. The one without it only logs its alerts and warns once per start
+(`Alerts are not delivered`):
 
 ```bash
 sudo systemctl edit failover-monitor.service
 sudo systemctl edit route-guardian.service
 ```
+
+With `QUOTA_HARD_BLOCK=true`, do the same for `quota-hard-block.service`,
+which reports when the block starts and ends.
 
 In each, add:
 
@@ -70,16 +74,26 @@ sudo -u root bash -c '
   source /etc/linux-dual-wan-failover/mattermost.env
   source /usr/local/lib/linux-dual-wan-failover/lib/common.sh
   send_notification "Test alert from linux-dual-wan-failover" "info"
+  echo "exit code: $?"
 '
 ```
 
 You should see the message in your Mattermost channel within a few
-seconds. If not:
+seconds, and `exit code: 0`. Code 1 means that Mattermost did not accept the
+message, code 78 that the webhook URL or the plugin file is missing. Then:
 
-- `journalctl -u failover-monitor` (look for `[NOTIFICATION]` and
-  the plugin source line).
 - `curl -i $ALERT_MATTERMOST_WEBHOOK_URL -d 'payload={"text":"hi"}'`
   (raw test of the webhook, bypasses the plugin).
+- `journalctl -u failover-monitor -u route-guardian | grep -E 'not delivered|delivered .* late'`
+  shows failed and late deliveries of the services.
+
+## When Mattermost cannot be reached
+
+Alerts that a service raises only once, or only once per interval, wait in a
+queue on disk until Mattermost accepts them. The service tries again after
+60 seconds at the earliest. A late message names the time it is from, and a
+recovery never arrives before its alert. Which alerts are not queued is listed
+in the [plugin contract](../../plugins/alerting/README.md#retries).
 
 ## How often route-guardian alerts
 

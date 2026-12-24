@@ -25,6 +25,7 @@ EOF
     export ALERTING_PLUGIN_PATH="$TMPROOT/record.sh"
     # shellcheck source=/dev/null
     source "${SRC_DIR}/services/route-guardian.sh" 2>/dev/null
+    init_alert_outbox "$RG_ALERT_OUTBOX"
     # Both default routes present unless a test says otherwise.
     check_route_exists() { return 0; }
 }
@@ -95,8 +96,8 @@ _deliveries() {
     wait
     run _deliveries
     [ "${#lines[@]}" -eq 2 ]
-    # Both deliveries run in the background; their order is not fixed.
-    [[ "$output" == *"INFO_FAILOVER|Route Guardian RECOVERY_DSL_ROUTE_MISSING: DSL route restored"* ]]
+    [[ "${lines[0]}" == "WARN_FAILOVER|Route Guardian DSL_ROUTE_MISSING:"* ]]
+    [ "${lines[1]}" = "INFO_FAILOVER|Route Guardian RECOVERY_DSL_ROUTE_MISSING: DSL route restored" ]
 }
 
 @test "rg_recovery_alert: a returning route also ends BOTH_WANS_DOWN" {
@@ -115,4 +116,104 @@ _deliveries() {
     wait
     run _deliveries
     [ "${#lines[@]}" -eq 0 ]
+}
+
+# ---- Failed delivery ---------------------------------------------------------
+
+# A plugin that fails while $TMPROOT/webhook-down exists.
+_plugin_with_outage() {
+    cat > "$TMPROOT/record.sh" <<'EOF'
+send_alert() {
+    [[ ! -e "$TMPROOT/webhook-down" ]] || return 1
+    printf '%s|%s\n' "$1" "${2%%$'\n'*}" >> "$DELIVERED"
+}
+EOF
+    touch "$TMPROOT/webhook-down"
+}
+
+@test "failed delivery: a one-time alert arrives once the webhook is back" {
+    _plugin_with_outage
+    rg_alert PREFLIGHT_CRITICAL "cannot start" "x"
+    wait
+    # Still inside ALERT_RATE_LIMIT_SECONDS: nothing raises it a second time
+    rg_alert PREFLIGHT_CRITICAL "cannot start" "x"
+    wait
+    [ ! -e "$DELIVERED" ]
+
+    rm "$TMPROOT/webhook-down"
+    touch -d '2 minutes ago' "$RG_ALERT_OUTBOX/PREFLIGHT_CRITICAL.msg"
+    flush_alert_outbox
+    [ "$(cat "$DELIVERED")" = "CRIT_FAILOVER|Route Guardian PREFLIGHT_CRITICAL: cannot start" ]
+}
+
+@test "failed delivery: the recovery is neither first nor lost" {
+    _plugin_with_outage
+    rg_alert DSL_ROUTE_MISSING "DSL route needs repair" "x"
+    wait
+    rg_recovery_alert DSL_ROUTE_MISSING "DSL route restored" "x"
+    wait
+    [ ! -e "$DELIVERED" ]
+
+    rm "$TMPROOT/webhook-down"
+    touch -d '2 minutes ago' "$RG_ALERT_OUTBOX/DSL_ROUTE_MISSING.msg"
+    flush_alert_outbox
+    run _deliveries
+    [ "${#lines[@]}" -eq 2 ]
+    [[ "${lines[0]}" == *"Guardian DSL_ROUTE_MISSING:"* ]]
+    [[ "${lines[1]}" == *"Guardian RECOVERY_DSL_ROUTE_MISSING:"* ]]
+}
+
+@test "failed delivery: a preventive alert is repeated despite its cooldown" {
+    _plugin_with_outage
+    send_preventive_alert HIGH_ROUTE_COUNT "many routes" "x"
+    wait
+    rm "$TMPROOT/webhook-down"
+    touch -d '2 minutes ago' "$RG_ALERT_OUTBOX/HIGH_ROUTE_COUNT.msg"
+    flush_alert_outbox
+    run _deliveries
+    [[ "$output" == "WARN_FAILOVER|Route Guardian HIGH_ROUTE_COUNT:"* ]]
+}
+
+# Runs the daemon itself for some seconds, unprivileged and with stubbed
+# commands. As root it could take the route lock of a running installation.
+_run_daemon() {
+    local seconds="$1"
+    mkdir -p "$TMPROOT/bin"
+    printf '#!/bin/sh\ncase "$*" in *addr*) echo "    inet 192.0.2.5/24";; esac\n' > "$TMPROOT/bin/ip"
+    chmod +x "$TMPROOT/bin/ip"
+    # `lo` is the one interface that exists everywhere
+    env -u ROUTE_GUARDIAN_LIB_MODE PATH="$TMPROOT/bin:$PATH" \
+        PRIMARY_IFACE=lo BACKUP_IFACE=lo ROUTE_GUARDIAN_CHECK_INTERVAL=1 \
+        timeout -k 3 "$seconds" "${SRC_DIR}/services/route-guardian.sh" monitor 3>&-
+}
+
+@test "monitor loop: repeats a delivery that no alert triggers" {
+    [ "$EUID" -ne 0 ] || skip "not as root"
+    _run_daemon 7 > /dev/null 2>&1 &
+    # The stubbed routing table raises alerts in the first cycle, and each of
+    # them starts a flush. Afterwards ALERT_RATE_LIMIT_SECONDS holds them back.
+    timeout 6 sh -c "until [ -s \"\$DELIVERED\" ]; do sleep 0.1; done"
+    sleep 2
+    queue_notification ZZ_LATE "only the loop sends this"
+    wait
+    grep -q "only the loop sends this" "$DELIVERED"
+}
+
+@test "monitor loop: sends alerts of the previous run, a slow webhook does not hold it up" {
+    [ "$EUID" -ne 0 ] || skip "not as root"
+    cat > "$TMPROOT/record.sh" <<'EOF'
+send_alert() {
+    echo "$2" >> "$DELIVERED"
+    sleep 8 3>&-
+    return 1
+}
+EOF
+    # ZZ_: the queue is read in name order, so a later flush would send it last
+    queue_notification ZZ_PREVIOUS "from the previous run"
+
+    run _run_daemon 5
+    # Sent at the start, before anything this run raises
+    [ "$(head -n1 "$DELIVERED")" = "from the previous run" ]
+    # With a bare `wait` in the loop the first cycle alone takes 8 s
+    [ "$(grep -c 'Starting comprehensive route health check\|skipping route checks' <<< "$output")" -ge 2 ]
 }

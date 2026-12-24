@@ -54,11 +54,11 @@ teardown() {
     [ "$status" -eq 0 ]
 }
 
-@test "send_notification: returns 0 (best-effort) when alerting plugin is missing" {
+@test "send_notification: returns 78 when the alerting plugin is missing" {
     ALERTING_BACKEND=does-not-exist
     ALERTING_PLUGIN_DIR="$TMPROOT/no-such-plugin-dir"
     run send_notification "test message" "info"
-    [ "$status" -eq 0 ]
+    [ "$status" -eq 78 ]
 }
 
 @test "send_notification: rejects empty message" {

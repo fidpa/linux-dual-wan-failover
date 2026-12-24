@@ -625,14 +625,14 @@ is_failback_needed() {
             elapsed_hours=$((time_on_backup / 3600))
             local elapsed_remaining_min
             elapsed_remaining_min=$(( (time_on_backup % 3600) / 60 ))
-            send_notification \
+            queue_notification PROLONGED_BACKUP \
                 "WARNUNG: System seit ${elapsed_hours}h${elapsed_remaining_min}m auf LTE-Backup!
 ${PRIMARY_IFACE}: $eth0_score/100, ${BACKUP_IFACE}: $lte0_score/100
 LTE-Datenvolumen wird verbraucht (50GB Limit).
 Failback-Status: Warte auf Stability-Requirements." \
                 "warning"
             last_prolonged_backup_alert="$current_time"
-            log_info "Prolonged backup alert sent (${time_on_backup}s on backup)"
+            log_info "Prolonged backup alert queued (${time_on_backup}s on backup)"
         fi
     fi
 
@@ -880,8 +880,8 @@ handle_both_interfaces_degraded() {
         else
             headline="FAILOVER ALERT (reminder): both WAN interfaces degraded since $(_both_degraded_clock "$both_degraded_since")"
         fi
-        # Send notification via common.sh (includes the alerting plugin if configured)
-        send_notification \
+        # Queued via common.sh until the alerting plugin (if configured) delivers it
+        queue_notification BOTH_DEGRADED \
             "$headline
 ${PRIMARY_IFACE}: $eth0_score/100
 ${BACKUP_IFACE}: $lte0_score/100
@@ -891,7 +891,7 @@ Next reminder in $((BOTH_DEGRADED_ALERT_COOLDOWN / 60)) min at the earliest, all
             "critical"
 
         last_degraded_alert_mono="$now_mono"
-        log_info "Alert sent for both-interfaces-degraded scenario"
+        log_info "Alert queued for both-interfaces-degraded scenario"
     else
         log_debug "Both-degraded alert suppressed (cooldown: $((BOTH_DEGRADED_ALERT_COOLDOWN - time_since_alert))s remaining)"
     fi
@@ -916,7 +916,7 @@ resolve_both_degraded_if_quiet() {
     now_mono=$(get_monotonic_time)
     [[ $((now_mono - both_degraded_last_seen_mono)) -ge $BOTH_DEGRADED_ALERT_COOLDOWN ]] || return 0
 
-    send_notification \
+    queue_notification RECOVERY_BOTH_DEGRADED \
         "FAILOVER: all clear, both WAN interfaces no longer degraded at the same time.
 Situation from $(_both_degraded_clock "$both_degraded_since") to $(_both_degraded_clock "$both_degraded_last_seen"), no finding since.
 Active WAN: $current_wan" \
@@ -961,7 +961,7 @@ perform_failover() {
         _mono=$(get_monotonic_time)
         if [[ $last_quota_block_notify_mono -eq 0 ]] || \
            [[ $((_mono - last_quota_block_notify_mono)) -ge $QUOTA_BLOCK_NOTIFY_INTERVAL ]]; then
-            send_notification \
+            queue_notification FAILOVER_BLOCKED \
 "FAILOVER BLOCKED — backup-link quota hard block active
 Trigger: $reason
 $PRIMARY_IFACE stays active even if it fails (QUOTA_HARD_BLOCK=true).
@@ -1197,7 +1197,7 @@ check_failover_conditions() {
         if [[ "$primary_carrier" == "0" ]] && [[ "$backup_carrier" == "1" ]] && [[ $lte0_score -gt 0 ]] \
             && ! _backup_quota_blocked; then
             log_warning "PRIMARY NO CARRIER: $PRIMARY_IFACE Layer-1 dead, $BACKUP_IFACE viable (carrier=1, score=$lte0_score) — forcing failover (bypass score logic)"
-            send_notification \
+            queue_notification PRIMARY_NO_CARRIER \
 "FAILOVER (carrier pre-check) — primary Layer-1 down
 $PRIMARY_IFACE: carrier=0
 $BACKUP_IFACE: carrier=1, score=$lte0_score
@@ -1291,7 +1291,7 @@ Score logic bypassed (anti-stall)" \
             log_warning "EMERGENCY FAILBACK deferred: ANTI_FLAPPING_DELAY active (${_time_since_last_fo}s of ${ANTI_FLAPPING_DELAY}s elapsed) — not updating cooldown state"
         else
             log_warning "EMERGENCY FAILBACK: $BACKUP_IFACE end-to-end degraded (DNS slow), ${PRIMARY_IFACE}=$eth0_score ready — triggering failback"
-            send_notification \
+            queue_notification EMERGENCY_FAILBACK \
 "EMERGENCY FAILBACK — $BACKUP_IFACE end-to-end degraded
 ${PRIMARY_IFACE}=$eth0_score  |  ${BACKUP_IFACE}=$lte0_score
 DNS response on $BACKUP_IFACE exceeded ${EMERGENCY_FAILBACK_DNS_THRESHOLD_MS}ms for ${EMERGENCY_FAILBACK_DEGRADED_CHECKS} checks.
@@ -1446,6 +1446,10 @@ main() {
         log_warning "last_failover_to_backup missing (state wiped by service restart) — set to now; MIN_BACKUP_TIME restarts"
     fi
 
+    # Undelivered alerts. Below the unit's StateDirectory=, because the runtime
+    # directory is wiped on every restart. FAILOVER_MONITOR_STATE_DIR: test hook
+    init_alert_outbox "${FAILOVER_MONITOR_STATE_DIR:-/var/lib/linux-dual-wan-failover/failover-monitor}/alert-outbox"
+
     local iteration=0
     local next_run
     next_run=$(date +%s)  # v4.1.1 #11: Fixed-rate timing
@@ -1502,6 +1506,10 @@ main() {
 
         # Check failover conditions
         check_failover_conditions
+
+        # Send what the checks queued and repeat failed deliveries. In the
+        # background, so an unreachable webhook does not delay the next check.
+        flush_alert_outbox &
 
         # Performance-stats log removed: cache/event counters live inside
         # $(...) command-substitution subshells and were provably always zero.

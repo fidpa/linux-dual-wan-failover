@@ -204,7 +204,7 @@ fi
 # ============================================================================
 
 # ============================================================================
-# MODULE MAP — 19 Funktionen in 6 Gruppen
+# MODULE MAP
 # ============================================================================
 #
 # 1. LOGGING — Hybrid Wrapper Pattern (→ Zeile 109)
@@ -223,13 +223,18 @@ fi
 # 4. VALIDATION — Umgebungsprüfung (→ Zeile 236)
 #    validate_environment()     Root-Check, Commands, Interface-Config
 #
-# 5. UTILITY — Hilfsfunktionen und Notification (→ Zeile 351)
+# 5. UTILITY — Hilfsfunktionen (→ Zeile 351)
 #    is_numeric()               Integer/Float-Validierung
 #    get_timestamp()            Unix-Timestamp (Sekunden)
 #    get_timestamp_ms()         Unix-Timestamp (Millisekunden)
 #    get_human_time()           Timestamp → YYYY-MM-DD HH:MM:SS
 #    file_older_than()          Datei-Alter gegen Max-Age prüfen
-#    send_notification()        Log-basierte Notification (Mattermost via alerts.sh)
+#
+# 6. ALERT DELIVERY: plugin call, delivery result, queue with retries
+#    send_notification()        Log and send once, returns the delivery result
+#    init_alert_outbox()        Queue directory of this service
+#    queue_notification()       Log and store until delivered
+#    flush_alert_outbox()       Send the stored alerts that are due
 #
 # ============================================================================
 
@@ -495,104 +500,293 @@ file_older_than() {
     [[ $age -gt $max_age ]]
 }
 
-# Send notification via logging + alerting-plugin
+# ============================================================================
+# ALERT DELIVERY
+# ============================================================================
+#
+# An alert counts as delivered once the plugin's send_alert returns 0. The
+# result travels up:
+#   0                 delivered (or ALERTING_BACKEND=none: nothing to deliver)
+#   ALERT_RC_CONFIG   cannot be delivered with this configuration (no webhook
+#                     URL, no plugin file): one journal warning, no retry
+#   1                 not delivered
+#
+# send_notification   sends once, now, and returns the result.
+# queue_notification  stores the alert first; flush_alert_outbox removes it
+#                     after delivery and otherwise tries again. For callers
+#                     that remember "alerted" and do not raise the alert again.
+#
+# Plugin contract: plugins/alerting/README.md
+
+readonly ALERT_RC_CONFIG=78        # EX_CONFIG from sysexits.h
+readonly ALERT_RETRY_INTERVAL=60   # seconds between two attempts for one alert
+
+_log_notification() {
+    local message="$1" level="$2"
+    case "$level" in
+        critical|error)  log "ERROR" "[NOTIFICATION] $message" ;;
+        warning|warn)    log "WARNING" "[NOTIFICATION] $message" ;;
+        *)               log "INFO" "[NOTIFICATION] $message" ;;
+    esac
+}
+
+# One warning per service start. The flag file next to the queue covers the
+# background jobs, whose variables are lost; init_alert_outbox removes it.
+_alert_config_warned=false
+_warn_alert_config() {
+    local flag="${ALERT_OUTBOX_DIR:-}/.config-warned"
+    if [[ "$_alert_config_warned" == "true" ]]; then
+        return 0
+    fi
+    _alert_config_warned=true
+    if [[ -d "${ALERT_OUTBOX_DIR:-}" ]]; then
+        if [[ -e "$flag" ]]; then
+            return 0
+        fi
+        : 2>/dev/null > "$flag" || true
+    fi
+    log "WARNING" "Alerts are not delivered: $1 (ALERTING_BACKEND=${ALERTING_BACKEND:-none}). Fix the configuration and restart the service"
+}
+
+# Load the plugin once per process. Resolution order matches the contract
+# documented in plugins/alerting/README.md:
+#   1. ALERTING_PLUGIN_PATH        (custom plugins outside the dir)
+#   2. ALERTING_PLUGIN_DIR/<backend>.sh
+#   3. <repo>/plugins/alerting/<backend>.sh   (dev / bats tests)
+_load_alerting_plugin() {
+    local backend="${ALERTING_BACKEND:-none}"
+    if declare -F send_alert >/dev/null 2>&1; then
+        return 0
+    fi
+
+    # Reject unsafe backend names early (path traversal, shell metacharacters).
+    if [[ ! "$backend" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+        _warn_alert_config "invalid backend name"
+        return "$ALERT_RC_CONFIG"
+    fi
+
+    local plugin=""
+    if [[ -n "${ALERTING_PLUGIN_PATH:-}" ]]; then
+        if [[ -f "$ALERTING_PLUGIN_PATH" ]]; then
+            plugin="$ALERTING_PLUGIN_PATH"
+        else
+            log "WARNING" "ALERTING_PLUGIN_PATH set but file not found: $ALERTING_PLUGIN_PATH"
+        fi
+    fi
+    if [[ -z "$plugin" ]]; then
+        local plugin_dir="${ALERTING_PLUGIN_DIR:-/usr/local/lib/linux-dual-wan-failover/plugins/alerting}"
+        if [[ -f "${plugin_dir}/${backend}.sh" ]]; then
+            plugin="${plugin_dir}/${backend}.sh"
+        fi
+    fi
+    if [[ -z "$plugin" ]]; then
+        # Fallback: repository-relative path (dev / bats tests)
+        local repo_plugin
+        repo_plugin="$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/../../plugins/alerting/${backend}.sh" 2>/dev/null || true)"
+        [[ -f "$repo_plugin" ]] && plugin="$repo_plugin"
+    fi
+    if [[ -z "$plugin" ]]; then
+        _warn_alert_config "plugin file not found"
+        return "$ALERT_RC_CONFIG"
+    fi
+
+    # shellcheck source=/dev/null
+    source "$plugin" 2>/dev/null || true
+    if ! declare -F send_alert >/dev/null 2>&1; then
+        _warn_alert_config "$plugin defines no send_alert"
+        return "$ALERT_RC_CONFIG"
+    fi
+    return 0
+}
+
+# One delivery attempt. Returns 0, ALERT_RC_CONFIG or 1.
+_deliver_alert() {
+    local message="$1" level="$2"
+    local alert_type="INFO_FAILOVER"
+    case "$level" in
+        critical|error)  alert_type="CRIT_FAILOVER" ;;
+        warning|warn)    alert_type="WARN_FAILOVER" ;;
+    esac
+
+    _load_alerting_plugin || return
+
+    local rc=0
+    send_alert "$alert_type" "$message" >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+        0)
+            return 0
+            ;;
+        "$ALERT_RC_CONFIG")
+            _warn_alert_config "the plugin is not configured, for example without a webhook URL"
+            return "$ALERT_RC_CONFIG"
+            ;;
+        *)
+            log "DEBUG" "send_alert returned $rc"
+            return 1
+            ;;
+    esac
+}
+
 # Usage: send_notification "message" ["level"]
 # Levels: info (default) | warning|warn | critical|error
-#
-# Behavior:
-#   - Always logs at the corresponding log level
-#   - If ALERTING_BACKEND != "none", forwards to the selected plugin's
-#     send_alert function. Plugin is loaded lazily on first call and
-#     cached for the rest of the process lifetime.
-#   - Plugin failures are best-effort: alert errors don't fail the notification.
-#
-# Plugin contract (see plugins/alerting/README.md):
-#   - File: ${ALERTING_PLUGIN_DIR}/${ALERTING_BACKEND}.sh
-#   - Must define: send_alert <alert_type> <message>
-#   - Built-in backends: none, mattermost, webhook
+# Always logs. Returns the delivery result, see the section header.
 send_notification() {
     local message="${1:-}"
     local level="${2:-info}"
 
-    # Validate input
     [[ -n "$message" ]] || {
         log "ERROR" "send_notification: Message cannot be empty"
         return 1
     }
-
-    # Map level → log severity + alert_type (severity auto-derived by plugin)
-    local alert_type
-    case "$level" in
-        critical|error)
-            log "ERROR" "[NOTIFICATION] $message"
-            alert_type="CRIT_FAILOVER"
-            ;;
-        warning|warn)
-            log "WARNING" "[NOTIFICATION] $message"
-            alert_type="WARN_FAILOVER"
-            ;;
-        *)
-            log "INFO" "[NOTIFICATION] $message"
-            alert_type="INFO_FAILOVER"
-            ;;
-    esac
-
-    # Plugin forwarding (default OFF: ALERTING_BACKEND=none)
-    local backend="${ALERTING_BACKEND:-none}"
-    [[ "$backend" == "none" ]] && return 0
-
-    # Lazy-load plugin once per process. Resolution order matches the
-    # contract documented in plugins/alerting/README.md:
-    #   1. ALERTING_PLUGIN_PATH        (custom plugins outside the dir)
-    #   2. ALERTING_PLUGIN_DIR/<backend>.sh
-    #   3. <repo>/plugins/alerting/<backend>.sh   (dev / bats tests)
-    if ! declare -F send_alert >/dev/null 2>&1; then
-        # Reject unsafe backend names early (path traversal, shell metacharacters).
-        if [[ ! "$backend" =~ ^[a-zA-Z0-9_-]+$ ]]; then
-            log "WARNING" "Refusing to load alerting plugin: invalid backend name '$backend'"
-            return 0
-        fi
-
-        local _plugin=""
-        if [[ -n "${ALERTING_PLUGIN_PATH:-}" ]]; then
-            if [[ -f "$ALERTING_PLUGIN_PATH" ]]; then
-                _plugin="$ALERTING_PLUGIN_PATH"
-            else
-                log "WARNING" "ALERTING_PLUGIN_PATH set but file not found: $ALERTING_PLUGIN_PATH"
-            fi
-        fi
-        if [[ -z "$_plugin" ]]; then
-            local _plugin_dir="${ALERTING_PLUGIN_DIR:-/usr/local/lib/linux-dual-wan-failover/plugins/alerting}"
-            if [[ -f "${_plugin_dir}/${backend}.sh" ]]; then
-                _plugin="${_plugin_dir}/${backend}.sh"
-            fi
-        fi
-        if [[ -z "$_plugin" ]]; then
-            # Fallback: repository-relative path (dev / bats tests)
-            local _repo_plugin
-            _repo_plugin="$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/../../plugins/alerting/${backend}.sh" 2>/dev/null || true)"
-            [[ -f "$_repo_plugin" ]] && _plugin="$_repo_plugin"
-        fi
-
-        if [[ -n "$_plugin" ]]; then
-            # shellcheck source=/dev/null
-            source "$_plugin" 2>/dev/null || \
-                log "DEBUG" "Failed to source alerting plugin: $_plugin"
-        else
-            log "DEBUG" "Alerting plugin '$backend' not found — alerts disabled for this process"
-            return 0
-        fi
+    _log_notification "$message" "$level"
+    if [[ "${ALERTING_BACKEND:-none}" == "none" ]]; then
+        return 0
     fi
 
-    if declare -F send_alert >/dev/null 2>&1; then
-        send_alert "$alert_type" "$message" >/dev/null 2>&1 || \
-            log "DEBUG" "send_alert returned non-zero (rate-limited or backend unreachable)"
+    local rc=0
+    _deliver_alert "$message" "$level" || rc=$?
+    if [[ $rc -eq 1 ]]; then
+        log "WARNING" "Alert not delivered: ${message%%$'\n'*}"
+    fi
+    return "$rc"
+}
+
+# Usage: init_alert_outbox DIR, once per service start. DIR has to survive a
+# restart of the service and belong to it alone.
+init_alert_outbox() {
+    ALERT_OUTBOX_DIR="$1"
+    rm -f "${ALERT_OUTBOX_DIR}/.config-warned" 2>/dev/null || true
+}
+
+# Usage: queue_notification KEY "message" ["level"]
+# KEY names the kind of alert, RECOVERY_<KEY> is its all-clear. The queue holds
+# one alert per KEY, so an outage of the webhook cannot fill the disk: while
+# one waits, later ones of the same KEY are only logged, because the first
+# carries the start of the fault. Leaves no process behind, so it may run while
+# the caller holds a lock; flush_alert_outbox does the sending.
+# File: created (epoch), level, message. Its mtime: last attempt, 0 = none yet.
+queue_notification() {
+    local key="${1:-}" message="${2:-}" level="${3:-info}"
+    local dir="${ALERT_OUTBOX_DIR:-}"
+
+    if [[ ! "$key" =~ ^[A-Za-z0-9_]+$ ]]; then
+        log "ERROR" "queue_notification: invalid key '$key'"
+        return 1
+    fi
+    if [[ -z "$dir" || -z "$message" || "${ALERTING_BACKEND:-none}" == "none" ]]; then
+        send_notification "$message" "$level"
+        return
     fi
 
+    local file="$dir/${key}.msg" tmp=""
+    if [[ -e "$file" ]]; then
+        _log_notification "$message" "$level"
+        log "INFO" "Alert $key not queued again, an earlier one is still undelivered"
+    elif mkdir -p "$dir" 2>/dev/null \
+        && tmp=$(mktemp "$dir/.${key}.XXXXXX" 2>/dev/null) \
+        && printf '%s\n%s\n%s\n' "$(date +%s)" "$level" "$message" > "$tmp" \
+        && touch -d @0 "$tmp" \
+        && mv -f "$tmp" "$file"; then
+        _log_notification "$message" "$level"
+    else
+        [[ -z "$tmp" ]] || rm -f "$tmp"
+        log "WARNING" "Cannot store alerts in $dir, sending $key once without a retry"
+        send_notification "$message" "$level"
+        return
+    fi
+    # The fault is back: an all-clear nobody has received yet is outdated.
+    # Has to come after the write above, see _requeue_alert.
+    rm -f "$dir/RECOVERY_${key}.msg"
+    return 0
+}
+
+# Put an alert back after a failed or interrupted attempt. An all-clear is
+# dropped if its alert was raised again during the attempt.
+_requeue_alert() {
+    local sending="$1"
+    local file="${sending%.sending}.msg"
+    local name="${file##*/}"
+    mv -f "$sending" "$file"
+    if [[ "$name" == RECOVERY_* && -e "${file%/*}/${name#RECOVERY_}" ]]; then
+        rm -f "$file"
+    fi
+}
+
+# One attempt for one queue file, if it is due. The caller holds the queue lock.
+_send_queued_alert() {
+    local file="$1"
+    local key="${file##*/}"
+    key="${key%.msg}"
+    local now last
+    now=$(date +%s)
+    last=$(stat -c %Y "$file" 2>/dev/null) || return 0
+    # last > now: the clock was set back; waiting for it could take years
+    if (( last != 0 && last <= now && now - last < ALERT_RETRY_INTERVAL )); then
+        return 0
+    fi
+
+    # Renamed during the attempt, so an alert queued meanwhile is not removed
+    # together with this one.
+    local sending="${file%.msg}.sending"
+    touch "$file"
+    mv -f "$file" "$sending" || return 0
+
+    local created level message delayed=false
+    { read -r created; read -r level; message=$(cat); } < "$sending"
+    [[ "$created" =~ ^[0-9]+$ ]] || created=$now
+    if (( now - created >= ALERT_RETRY_INTERVAL )); then
+        delayed=true
+        message+=$'\n\n'"Delayed delivery, this message is from $(date -d "@$created" '+%Y-%m-%d %H:%M:%S')."
+    fi
+
+    # 9>&-: a process the plugin leaves behind must not keep the queue lock
+    local rc=0
+    _deliver_alert "$message" "$level" 9>&- || rc=$?
+    if [[ $rc -eq 1 ]]; then
+        _requeue_alert "$sending"
+        if [[ $last -eq 0 ]]; then
+            log "WARNING" "Alert $key not delivered, next attempt in ${ALERT_RETRY_INTERVAL}s at the earliest"
+        fi
+        return 0
+    fi
+    rm -f "$sending"
+    if [[ $rc -eq 0 && "$delayed" == "true" ]]; then
+        log "INFO" "Alert $key delivered $(( now - created ))s late"
+    fi
+    return 0
+}
+
+# Send every queued alert that is due. Call it in each cycle of a service: in
+# the background where a slow webhook must not hold up the loop, and never
+# while holding a lock, which a background job would inherit. Of two calls at
+# the same time the second waits for the first.
+flush_alert_outbox() {
+    local dir="${ALERT_OUTBOX_DIR:-}"
+    if [[ -z "$dir" || "${ALERTING_BACKEND:-none}" == "none" ]]; then
+        return 0
+    fi
+    if ! compgen -G "$dir/*.msg" >/dev/null && ! compgen -G "$dir/*.sending" >/dev/null; then
+        return 0
+    fi
+
+    (
+        flock -w 30 9 || exit 0
+        # With the lock held nobody else is sending: these were interrupted
+        for file in "$dir"/*.sending; do
+            [[ ! -e "$file" ]] || _requeue_alert "$file"
+        done
+        for file in "$dir"/*.msg; do
+            [[ "${file##*/}" == RECOVERY_* ]] || _send_queued_alert "$file"
+        done
+        # An all-clear goes out only after its alert
+        for file in "$dir"/RECOVERY_*.msg; do
+            [[ -e "$dir/${file##*/RECOVERY_}" ]] || _send_queued_alert "$file"
+        done
+        exit 0
+    ) 9>"$dir/.lock" || log "WARNING" "Sending queued alerts was aborted, they stay queued"
     return 0
 }
 
 # Export functions for use by other modules
 export -f log save_state load_state die validate_environment
 export -f is_numeric get_timestamp get_timestamp_ms get_monotonic_time get_human_time file_older_than
-export -f send_notification

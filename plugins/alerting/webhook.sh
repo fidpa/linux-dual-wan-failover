@@ -29,7 +29,7 @@ send_alert() {
     local message="$2"
 
     if [[ -z "$ALERT_WEBHOOK_URL" ]]; then
-        return 0
+        return 78  # not configured: the caller warns once and does not retry
     fi
 
     local now host
@@ -55,14 +55,18 @@ print(json.dumps({
 }))
         ' 2>/dev/null
     ); then
-        return 0  # python3 unavailable → silent best-effort drop
+        return 1  # python3 unavailable or failed: not delivered
     fi
 
     local curl_args=(-fsS --max-time "$ALERT_WEBHOOK_TIMEOUT" -H 'Content-Type: application/json')
     if [[ -n "$ALERT_WEBHOOK_AUTH_HEADER" ]]; then
         curl_args+=(-H "$ALERT_WEBHOOK_AUTH_HEADER")
     fi
-    curl_args+=(-d "$payload" "$ALERT_WEBHOOK_URL")
+    curl_args+=(-o /dev/null -w '%{http_code}' -d "$payload" "$ALERT_WEBHOOK_URL")
 
-    curl "${curl_args[@]}" >/dev/null 2>&1 || true
+    # Only a 2xx answer is a delivery. curl -f lets a redirect pass with exit
+    # code 0, although nobody received the message.
+    local http_code
+    http_code=$(curl "${curl_args[@]}" 2>/dev/null) || return 1
+    [[ "$http_code" == 2?? ]]
 }

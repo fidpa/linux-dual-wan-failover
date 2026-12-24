@@ -218,3 +218,26 @@ enforce() {
     run grep -q '^-f ' "$NFT_CALLS"
     [ "$status" -ne 0 ]
 }
+
+@test "a failed delivery is repeated by a later run, although the block is not new" {
+    export ALERTING_BACKEND=record
+    export ALERTING_PLUGIN_PATH="$TMPROOT/record.sh"
+    cat > "$TMPROOT/record.sh" <<'EOF'
+send_alert() {
+    [[ ! -e "$TMPROOT/webhook-down" ]] || return 1
+    printf '%s|%s\n' "$1" "${2%%:*}" >> "$ALERTS"
+}
+EOF
+    touch "$TMPROOT/webhook-down"
+    snapshot 100.65 7
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -s "$ALERTS" ]
+
+    rm "$TMPROOT/webhook-down"
+    touch -d '2 minutes ago' "$QUOTA_HARD_BLOCK_STATE_DIR/alert-outbox/QUOTA_BLOCK.msg"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    run "$SCRIPT"
+    [ "$(cat "$ALERTS")" = "CRIT_FAILOVER|Quota hard block ACTIVE" ]
+}

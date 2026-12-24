@@ -36,10 +36,7 @@ send_alert() {
     local message="$2"
 
     if [[ -z "$ALERT_MATTERMOST_WEBHOOK_URL" ]]; then
-        # Plugin selected but not configured — log and return 0 so we don't
-        # block the failover loop. The dropped alert is observable in the
-        # journal at debug level.
-        return 0
+        return 78  # not configured: the caller warns once and does not retry
     fi
 
     # Direct curl POST. We let Python build the JSON payload to
@@ -66,11 +63,16 @@ if ch:
 print(json.dumps(payload))
         ' 2>/dev/null
     ); then
-        return 0  # python3 unavailable or failed → silent best-effort drop
+        return 1  # python3 unavailable or failed: not delivered
     fi
 
-    curl -fsS --max-time "$ALERT_MATTERMOST_TIMEOUT" \
+    # Only a 2xx answer is a delivery. curl -f lets a redirect pass with exit
+    # code 0, although nobody received the message.
+    local http_code
+    http_code=$(curl -fsS --max-time "$ALERT_MATTERMOST_TIMEOUT" \
+        -o /dev/null -w '%{http_code}' \
         -H 'Content-Type: application/json' \
         -d "$payload" \
-        "$ALERT_MATTERMOST_WEBHOOK_URL" >/dev/null 2>&1 || true
+        "$ALERT_MATTERMOST_WEBHOOK_URL" 2>/dev/null) || return 1
+    [[ "$http_code" == 2?? ]]
 }

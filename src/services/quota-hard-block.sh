@@ -219,7 +219,7 @@ new_cycle_confirmed() {
 main() {
     if [[ "$QUOTA_HARD_BLOCK" != "true" || "$QUOTA_PROVIDER" == "none" ]]; then
         if lift_block; then
-            send_notification "Quota hard block lifted: disabled in config (QUOTA_HARD_BLOCK=${QUOTA_HARD_BLOCK}, QUOTA_PROVIDER=${QUOTA_PROVIDER})." "info" || true
+            queue_notification RECOVERY_QUOTA_BLOCK "Quota hard block lifted: disabled in config (QUOTA_HARD_BLOCK=${QUOTA_HARD_BLOCK}, QUOTA_PROVIDER=${QUOTA_PROVIDER})." "info" || true
         fi
         return 0
     fi
@@ -249,18 +249,18 @@ main() {
         apply_block; rc=$?
         case "$rc" in
             0)
-                send_notification "Quota hard block ACTIVE: ${pct}% of the backup-link quota used (threshold ${thr}%). All traffic via ${BACKUP_IFACE} is dropped, even if the primary fails." "critical" || true
+                queue_notification QUOTA_BLOCK "Quota hard block ACTIVE: ${pct}% of the backup-link quota used (threshold ${thr}%). All traffic via ${BACKUP_IFACE} is dropped, even if the primary fails." "critical" || true
                 ;;
             2)
-                send_notification "Quota hard block could NOT be applied (${pct}% >= ${thr}%). Check: journalctl -u quota-hard-block.service" "critical" || true
+                queue_notification QUOTA_BLOCK_FAILED "Quota hard block could NOT be applied (${pct}% >= ${thr}%). Check: journalctl -u quota-hard-block.service" "critical" || true
                 ;;
         esac
         if [[ "$new_cycle" == "true" && "$fresh" == "true" ]]; then
-            send_notification "New billing cycle detected (days left ${last_days_left} -> ${days_left}), but the quota still reads ${pct}%. Block stays active — check the provider's counter." "warning" || true
+            queue_notification QUOTA_NEW_CYCLE "New billing cycle detected (days left ${last_days_left} -> ${days_left}), but the quota still reads ${pct}%. Block stays active — check the provider's counter." "warning" || true
         fi
     elif [[ "$fresh" == "true" ]] && new_cycle_confirmed "$pct" "$days_left" "$new_cycle"; then
         if lift_block; then
-            send_notification "Quota hard block lifted: ${pct}% used (threshold ${thr}%). Failover to ${BACKUP_IFACE} is possible again." "info" || true
+            queue_notification RECOVERY_QUOTA_BLOCK "Quota hard block lifted: ${pct}% used (threshold ${thr}%). Failover to ${BACKUP_IFACE} is possible again." "info" || true
         fi
     else
         log "INFO" "quota ${pct}% (fresh=${fresh}) — no lift without a fresh reading from a new cycle"
@@ -274,5 +274,9 @@ main() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    init_alert_outbox "${QUOTA_HARD_BLOCK_STATE_DIR}/alert-outbox"
     main "$@"
+    # In the foreground: systemd ends the unit's processes with the script. The
+    # timer's next run repeats a failed delivery.
+    flush_alert_outbox
 fi

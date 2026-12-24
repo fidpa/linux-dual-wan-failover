@@ -5,6 +5,93 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0] - 2026-12-24: An alert counts as sent only after the webhook accepted it
+
+If the webhook did not answer, an alert was lost and nothing said so. Both
+bundled plugins returned 0 for every outcome, as the plugin contract asked
+them to, and `send_notification()` returned 0 once more. The services then
+marked the alert as sent. A lasting fault was alerted again after the rate
+limit, but a single event such as `PREFLIGHT_CRITICAL` never arrived. Found by
+reading the code and reproduced with a `curl` stub that always fails.
+
+### Fixed
+
+- **An alert that could not be delivered is sent again until it arrives.**
+  The alerts of `route-guardian`, and those that `failover-monitor` and
+  `quota-hard-block` raise only once or once per interval, are now stored on
+  disk before the first attempt (`queue_notification()` and
+  `flush_alert_outbox()` in `src/lib/common.sh`). A failed attempt is repeated
+  after 60 seconds at the earliest, also after a restart of the service. A
+  late message ends with the time it is from. While an alert waits, later ones
+  of the same type are only logged. If the queue directory cannot be written,
+  the alert is sent once, with a warning in the journal.
+
+- **A recovery message no longer arrives without its alert.**
+  `rg_recovery_alert()` reported "route restored" even if the alert before it
+  had failed, and a recovery that failed itself was lost. The recovery now
+  waits until its alert is delivered. If the fault returns first, the outdated
+  recovery is dropped.
+
+- **A redirect no longer counts as a delivery.** `mattermost.sh` and
+  `webhook.sh` relied on `curl -f`, which exits 0 on a 301. They now require a
+  2xx answer.
+
+- **A failover after a lost carrier no longer waits for the webhook.**
+  `check_failover_conditions()` in `failover-monitor` sent the alert before it
+  switched the route, over the link that had just failed, and waited up to the
+  plugin's time limit of 5 seconds for it. The alert is now queued and sent
+  after the switch. The same applies to the emergency failback.
+
+- **A slow webhook no longer delays the checks of `route-guardian`.** The
+  monitor loop waited for all background jobs at the end of each cycle, and
+  with them for the delivery, up to the plugin's time limit of 5 seconds. It
+  now waits for its own pause only.
+
+- **Failed deliveries are visible in the journal.** They were logged at DEBUG
+  level. The first failure of an alert is now a warning, and a late delivery
+  is logged with its delay. The "Failed to send critical packet loss alert"
+  branch in `failover-monitor` could not run before.
+
+- **The example plugin in `plugins/alerting/README.md` can no longer end a
+  service.** It loaded its URL with `${ALERT_PAGER_URL:?...}`, which ends the
+  shell when the variable is missing, and it built its JSON without escaping.
+
+### Changed
+
+- **`send_alert` reports the result.** `0` means delivered, `78` means that
+  the plugin is not configured, anything else means not delivered.
+  `send_notification()` passes the result on as `0`, `78` or `1`.
+
+- **A missing webhook URL or plugin file is reported once per service start.**
+  The warning reads `Alerts are not delivered`. Such alerts are not repeated,
+  because only a changed configuration can help. Before, they were dropped
+  without a message or with one at DEBUG level.
+
+### Added (tests)
+
+- **`tests/unit/test_alert_delivery.bats`** covers the plugin results and the
+  queue, including a plugin written for the old contract.
+- **`tests/unit/test_failover_monitor_alert_delivery.bats`** and new cases for
+  `route-guardian` and `quota-hard-block` cover failed deliveries. Two of them
+  run the `route-guardian` loop itself.
+
+### Upgrade notes
+
+- **Custom plugins that always return 0 keep working unchanged.** Their alerts
+  count as delivered, so a failed one is still lost. To get the retries,
+  return the real result; `plugins/alerting/README.md` has the contract and an
+  example.
+- **Check a custom plugin that can end with another code after a successful
+  delivery.** Its alert would now be sent again and again. Make sure that
+  `send_alert` returns 0 on success.
+- **After an outage of the webhook, several late alerts can arrive at once**,
+  at most one per alert type and one per recovery.
+- **The alerts sent directly are still tried once**: critical packet loss, the
+  emergency route recovery, the SLA alert of the metrics collector and the
+  Web-UI.
+- **Run `sudo ./install.sh` again and restart `route-guardian` and
+  `failover-monitor`.**
+
 ## [0.17.2] - 2026-12-18: Each DNS resolver column measures its own resolver, and a successful restart reports success
 
 Two readings did not match what had happened. The detailed DNS metrics named

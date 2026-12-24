@@ -57,7 +57,8 @@ Recommended (but optional):
 
 /var/lib/linux-dual-wan-failover/    # persistent state (auto-created by systemd StateDirectory=):
                                      #   failover-metrics-collector/ (events DB, owned by the
-                                     #   linux-dual-wan-failover system user), route-guardian/
+                                     #   linux-dual-wan-failover system user), route-guardian/,
+                                     #   failover-monitor/ (alerts not delivered yet)
 /var/lib/linux-dual-wan-failover-quota-block/   # quota hard block state (only with QUOTA_HARD_BLOCK=true)
 /var/log/linux-dual-wan-failover/    # logs (auto-created by systemd LogsDirectory= of the root
                                      #   services); failover-metrics-collector/ holds the
