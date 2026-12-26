@@ -73,6 +73,9 @@ def test_read_snapshot_missing_files_returns_safe_defaults(fixtures_dir):
     assert snap.current_wan == "N/A"
     assert snap.interfaces["eth0"].score is None
     assert snap.interfaces["lte0"].score is None
+    # The route does not depend on the daemon's files.
+    assert snap.active_interface == "eth0"
+    assert snap.active_interface_error is None
 
 
 def test_read_snapshot_stale_age_window(stale_state):

@@ -41,8 +41,8 @@ STATE_DIR: Path = Path(
     os.environ.get("FAILOVER_WEB_STATE_DIR", str(RUNTIME_DIR / "wan-state"))
 )
 
-# connection_metrics is written by failover-monitor's metrics-collector
-# (performance.sh::export_connection_metrics). Path layout matches
+# connection_metrics is written by failover-monitor
+# (performance.sh::export_metrics_json). Path layout matches
 # src/services/failover-metrics-collector.py and lib/performance.sh.
 CONNECTION_METRICS_FILE: Path = Path(
     os.environ.get(
@@ -129,6 +129,13 @@ INSTALL_HELPER: str = os.environ.get(
 
 WEB_PORT: int = int(os.environ.get("FAILOVER_WEB_PORT", "8091"))
 WEB_BIND: str = os.environ.get("FAILOVER_WEB_BIND", "127.0.0.1")
+
+# Route lookup behind ``active_interface`` in /api/state. The lookup sends no
+# packet: the kernel only answers which way one to this address would go.
+# Debian, Ubuntu, Fedora and Arch all provide /sbin/ip, some through a symlink.
+IP_BINARY: str = "/sbin/ip"
+ROUTE_PROBE_ADDRESS: str = "8.8.8.8"
+ROUTE_LOOKUP_TIMEOUT_SECONDS: float = 1.0
 
 # Optional: a Prometheus instance for the (out-of-scope) charting feature.
 # Empty default means "no charts". The dashboard handles this gracefully.

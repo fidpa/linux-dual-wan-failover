@@ -93,8 +93,9 @@ def test_force_failover_rejects_when_already_on_backup(client, fixtures_dir, mon
         "current_wan": "backup",
         "primary_interface": "eth0",
         "backup_interface": "lte0",
-        "scores": {"eth0": 50, "lte0": 90},
-        "counters": {"eth0": {"failures": 5, "recoveries": 0}, "lte0": {"failures": 0, "recoveries": 50}},
+        "primary_score": 50,
+        "backup_score": 90,
+        "counters": {"primary": {"failures": 5, "recoveries": 0}, "backup": {"failures": 0, "recoveries": 50}},
         "thresholds": {"failure": 5, "recovery": 20},
     }
     (fixtures_dir / "wan-state" / "connection_metrics").write_text(json.dumps(payload))

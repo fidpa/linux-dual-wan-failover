@@ -13,6 +13,26 @@ def test_api_state_returns_snapshot(client):
     assert data["freshness"] == "fresh"
     assert data["interfaces"]["eth0"]["score"] == 95
     assert data["interfaces"]["eth0"]["latency_ms"] == 0.42
+    assert data["active_interface"] == "eth0"
+    assert data["active_interface_error"] is None
+
+
+def test_api_state_names_route_lookup_error(client, monkeypatch):
+    from web import config as cfg
+
+    monkeypatch.setattr(cfg, "IP_BINARY", "/nonexistent/ip")
+    data = client.get("/api/state").get_json()
+    assert data["active_interface"] is None
+    assert "/nonexistent/ip" in data["active_interface_error"]
+    # The rest of the snapshot is unaffected.
+    assert data["current_wan"] == "primary"
+
+
+def test_api_state_without_daemon_files_has_both_route_fields(client_no_state):
+    data = client_no_state.get("/api/state").get_json()
+    assert data["freshness"] == "missing"
+    assert data["active_interface"] == "eth0"
+    assert data["active_interface_error"] is None
 
 
 def test_health_reports_ok_when_state_fresh(client):

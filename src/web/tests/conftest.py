@@ -42,6 +42,12 @@ def pytest_configure(config):
             )
 
 
+def write_ip_stub(path: Path, body: str) -> None:
+    """Install a shell script that stands in for ``ip``."""
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
 @pytest.fixture()
 def fixtures_dir(tmp_path: Path, monkeypatch) -> Path:
     """Create a writable wan-state directory and re-point config paths."""
@@ -63,6 +69,10 @@ def fixtures_dir(tmp_path: Path, monkeypatch) -> Path:
     # Real path is a system state file; redirect so results never depend on
     # whether the host running the tests happens to have an active block.
     monkeypatch.setattr(cfg, "QUOTA_HARD_BLOCK_FILE", tmp_path / "quota-block.nft")
+    # Never the host's routing table: results would depend on the machine.
+    ip_stub = tmp_path / "ip"
+    write_ip_stub(ip_stub, """echo '[{"dst":"8.8.8.8","dev":"eth0"}]'""")
+    monkeypatch.setattr(cfg, "IP_BINARY", str(ip_stub))
     # Without this the anti-flapping pre-check in app.py would read the real
     # production path — tests would depend on whether a failover timestamp
     # happens to exist on the machine. Absent by default → pre-check inert.
@@ -80,17 +90,22 @@ def fixtures_dir(tmp_path: Path, monkeypatch) -> Path:
 
 @pytest.fixture()
 def fresh_state(fixtures_dir: Path) -> Path:
-    """Write a known-good connection_metrics + wan_quality.prom snapshot."""
+    """Write a known-good connection_metrics + wan_quality.prom snapshot.
+
+    Same keys as export_metrics_json() in src/lib/performance.sh.
+    test_writer_reader.py runs the real writer against the reader.
+    """
     state_dir = fixtures_dir / "wan-state"
     payload = {
         "timestamp": int(time.time()),
         "current_wan": "primary",
         "primary_interface": "eth0",
         "backup_interface": "lte0",
-        "scores": {"eth0": 95, "lte0": 88},
+        "primary_score": 95,
+        "backup_score": 88,
         "counters": {
-            "eth0": {"failures": 0, "recoveries": 200},
-            "lte0": {"failures": 1, "recoveries": 198},
+            "primary": {"failures": 0, "recoveries": 200},
+            "backup": {"failures": 1, "recoveries": 198},
         },
         "thresholds": {"failure": 5, "recovery": 20},
     }

@@ -26,8 +26,9 @@ def _backup_state(fixtures_dir: Path):
         "current_wan": "backup",
         "primary_interface": "eth0",
         "backup_interface": "lte0",
-        "scores": {"eth0": 95, "lte0": 88},
-        "counters": {"eth0": {"failures": 0, "recoveries": 200}, "lte0": {"failures": 0, "recoveries": 200}},
+        "primary_score": 95,
+        "backup_score": 88,
+        "counters": {"primary": {"failures": 0, "recoveries": 200}, "backup": {"failures": 0, "recoveries": 200}},
         "thresholds": {"failure": 5, "recovery": 20},
     }
     (fixtures_dir / "wan-state" / "connection_metrics").write_text(json.dumps(payload))

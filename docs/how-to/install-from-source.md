@@ -141,6 +141,29 @@ ls -l /var/lib/linux-dual-wan-failover/failover-metrics-collector/
 journalctl -u failover-monitor -n 50
 ```
 
+## Upgrading
+
+Read the *Upgrade notes* of every version in between in
+[`CHANGELOG.md`](../../CHANGELOG.md), then run the installer again. It keeps
+your `failover.conf` and puts the current example next to it as
+`failover.conf.example.new`.
+
+```bash
+git pull
+sudo ./install.sh                  # add --with-web-ui if you use the Web-UI
+sudo systemctl restart nmcli-failover-monitor failover-metrics-collector
+sudo systemctl restart failover-web    # only with the Web-UI
+```
+
+`failover-monitor` and `route-guardian` need no manual restart. They notice
+that their script file was rewritten and restart themselves, with the default
+intervals within about five minutes. This happens on every run of the
+installer, even when their code did not change.
+
+A restart of `failover-monitor` clears `wan-state/`. If the backup link is in
+use at that moment, `MIN_BACKUP_TIME` starts again, see
+[state-file-ownership.md](../explanation/state-file-ownership.md).
+
 ## Uninstalling
 
 ```bash

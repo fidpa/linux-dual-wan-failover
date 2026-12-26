@@ -26,6 +26,7 @@ src/web/
 ├── config.py                 # ENV-driven paths + tunables (no I/O at import)
 ├── readers/                  # Read-only consumers
 │   ├── state_reader.py       # connection_metrics + wan_quality.prom -> snapshot
+│   ├── route_reader.py       # kernel route lookup (ip route get) -> active_interface
 │   ├── events_reader.py      # SQLite read-only (failover-events.db)
 │   └── config_reader.py      # base+override parser + 15-key whitelist + range validation
 ├── writers/                  # Mutation paths
@@ -55,7 +56,7 @@ src/web/
 | Method | Path | Returns |
 |--------|------|---------|
 | GET | `/` | HTML dashboard (Jinja2) |
-| GET | `/api/state` | JSON snapshot (current_wan, scores, counters, freshness) |
+| GET | `/api/state` | JSON snapshot (current_wan, active_interface, scores, counters, freshness) |
 | GET | `/api/state-html` | HTML fragment (HTMX poll target, every 5 s) |
 | GET | `/api/events/stream` | SSE stream of state events + heartbeats |
 | GET | `/api/history?days=30&limit=1000` | Failover events from SQLite |

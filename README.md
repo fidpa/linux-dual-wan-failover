@@ -371,6 +371,8 @@ your reverse proxy in front of it (the repo ships
 as a starting point), point your browser at it, and you have:
 
 - live state, latency, loss, jitter, DNS/HTTP scores per interface;
+- the same state as JSON for your own clients (`/api/state`), including the
+  interface the kernel routes internet traffic through at that moment;
 - failover event history from the metrics SQLite DB, read-only, 30 days by
   default, with a **Trace** column exposing each event's Correlation-ID for
   cross-service tracing;

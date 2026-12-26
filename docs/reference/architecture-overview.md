@@ -58,7 +58,7 @@ orchestrator.
 | Failover marker | `/run/failover-in-progress.lock` | `<PID>_<TIMESTAMP>` | routing.sh `safe_route_change` (every failover/failback) + nmcli-failover-monitor (emergency path) | route-guardian (skips its whole check cycle while present) |
 | Route lock | `/run/failover-route.lock` | empty — held via `flock`, fd 201 | whoever mutates routes: routing.sh (whole transaction), route-guardian and nmcli-failover-monitor (around each `ip route` call) | nobody; contention is the message. Guardian skips its repair when it cannot take it |
 | Active WAN | `/run/linux-dual-wan-failover/wan-state/active_wan` | `eth0` or `lte0` | failover-monitor | route-guardian, metrics-collector |
-| Score snapshot | `/run/linux-dual-wan-failover/wan-state/connection_metrics` | JSON | failover-monitor | metrics-collector |
+| Score snapshot | `/run/linux-dual-wan-failover/wan-state/connection_metrics` | JSON | failover-monitor | metrics-collector, failover-web (optional) |
 | Pending Event-ID | `/run/linux-dual-wan-failover/wan-state/pending_failover_id` | `<PID>_<TIMESTAMP>` | nmcli-failover-monitor (written **before** USR1, so the trap does no I/O) | failover-monitor (adopts and consumes it) |
 | Last Event-ID | `/run/linux-dual-wan-failover/wan-state/last_failover_id` | `<PID>_<TIMESTAMP>` | routing.sh / nmcli-failover-monitor | metrics-collector (`event_id` DB column) |
 | Last route-change duration | `/run/linux-dual-wan-failover/wan-state/last_failover_duration_ms` | int (ms) | routing.sh `safe_route_change` (on success) | metrics-collector (`actual_failover_duration_ms`, if younger than 60 s) |

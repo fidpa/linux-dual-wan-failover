@@ -1,13 +1,15 @@
 """Read-only consumer for the failover-monitor shared-state files.
 
-Two sources:
+Three sources:
 
-  * ``RUNTIME_DIR/wan-state/connection_metrics``                  JSON, ~5 s
+  * ``RUNTIME_DIR/wan-state/connection_metrics``                  JSON, once per check (15 s)
   * ``/var/lib/node_exporter/textfile_collector/wan_quality.prom`` Prom-text, ~5 s
+  * the kernel's route lookup (``route_reader``), on every call
 
 The reader returns a single normalised snapshot for the API/templates.
 Missing or unreadable files never raise — the snapshot's ``freshness``
-field carries the diagnosis instead.
+field carries the diagnosis instead, and ``active_interface_error`` the one
+for a failed route lookup.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config
+from .route_reader import read_active_interface
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,8 @@ class FailoverSnapshot:
     freshness: str  # "fresh" | "stale" | "missing"
     state_age_seconds: int
     prom_age_seconds: int
+    active_interface: str | None  # kernel route right now; None: no route, or see the error
+    active_interface_error: str | None
     thresholds: dict[str, int] = field(default_factory=dict)
     quota_hard_block: bool = False
 
@@ -156,6 +161,7 @@ def quota_hard_block_active() -> bool:
 def _empty_snapshot(state_age: int, prom_age: int) -> FailoverSnapshot:
     primary = config.PRIMARY_IFACE
     backup = config.BACKUP_IFACE
+    active_interface, active_interface_error = read_active_interface()
     interfaces = {
         primary: InterfaceMetrics(interface=primary),
         backup: InterfaceMetrics(interface=backup),
@@ -169,6 +175,8 @@ def _empty_snapshot(state_age: int, prom_age: int) -> FailoverSnapshot:
         freshness="missing",
         state_age_seconds=state_age,
         prom_age_seconds=prom_age,
+        active_interface=active_interface,
+        active_interface_error=active_interface_error,
         thresholds={},
         quota_hard_block=quota_hard_block_active(),
     )
@@ -191,7 +199,6 @@ def read_snapshot() -> FailoverSnapshot:
 
     primary = str(data.get("primary_interface", config.PRIMARY_IFACE))
     backup = str(data.get("backup_interface", config.BACKUP_IFACE))
-    scores = data.get("scores", {}) if isinstance(data.get("scores"), dict) else {}
     counters = data.get("counters", {}) if isinstance(data.get("counters"), dict) else {}
     thresholds = data.get("thresholds", {}) if isinstance(data.get("thresholds"), dict) else {}
 
@@ -203,11 +210,13 @@ def read_snapshot() -> FailoverSnapshot:
         prom = {}
 
     def build(iface: str, role: str) -> InterfaceMetrics:
-        cnt = counters.get(iface, {}) if isinstance(counters.get(iface), dict) else {}
+        # export_metrics_json() keys scores and counters by role, not by
+        # interface name (src/lib/performance.sh).
+        cnt = counters.get(role, {}) if isinstance(counters.get(role), dict) else {}
         p = prom.get(iface, {})
         return InterfaceMetrics(
             interface=iface,
-            score=_as_int(scores.get(iface)),
+            score=_as_int(data.get(f"{role}_score")),
             failures=_as_int(cnt.get("failures")),
             recoveries=_as_int(cnt.get("recoveries")),
             latency_ms=p.get("latency_milliseconds"),
@@ -232,6 +241,8 @@ def read_snapshot() -> FailoverSnapshot:
     else:
         freshness = "missing"
 
+    active_interface, active_interface_error = read_active_interface()
+
     return FailoverSnapshot(
         timestamp=_as_int(data.get("timestamp"), default=0) or 0,
         current_wan=str(data.get("current_wan", "N/A")),
@@ -241,6 +252,8 @@ def read_snapshot() -> FailoverSnapshot:
         freshness=freshness,
         state_age_seconds=state_age,
         prom_age_seconds=prom_age,
+        active_interface=active_interface,
+        active_interface_error=active_interface_error,
         thresholds={
             k: i for k, v in thresholds.items() if (i := _as_int(v)) is not None
         },
@@ -253,6 +266,8 @@ def snapshot_to_dict(snap: FailoverSnapshot) -> dict[str, Any]:
     return {
         "timestamp": snap.timestamp,
         "current_wan": snap.current_wan,
+        "active_interface": snap.active_interface,
+        "active_interface_error": snap.active_interface_error,
         "primary_interface": snap.primary_interface,
         "backup_interface": snap.backup_interface,
         "freshness": snap.freshness,

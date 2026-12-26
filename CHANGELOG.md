@@ -5,6 +5,59 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.19.0] - 2026-12-26: The Web-UI shows scores and counters, and the API names the link in use
+
+The dashboard showed `N/A` for both scores and a dash for every failure and
+recovery counter, and `/api/state` returned `null` for them, since the Web-UI
+was added in v0.2.0. The daemon and the Web-UI used different key names in the
+`connection_metrics` file. Failover decisions were not affected, because the
+daemon does not read that file back.
+
+### Added
+
+- **`/api/state` names the interface that internet traffic uses right now.**
+  The new field `active_interface` comes from a kernel route lookup on every
+  request (`src/web/readers/route_reader.py`). `current_wan` is written by the
+  daemon after it has switched and trails by about one check interval, so a
+  client that asked right after a failover got the old link. The field is
+  `null` without a route. If the lookup itself fails or takes longer than one
+  second, `active_interface_error` names the reason. IPv4 only. The event
+  stream carries both fields too.
+
+### Fixed
+
+- **Scores and counters reach the dashboard and the API.** `read_snapshot()`
+  in `src/web/readers/state_reader.py` looked for `scores.<interface>` and
+  `counters.<interface>`, while `export_metrics_json()` in
+  `src/lib/performance.sh` writes `primary_score`, `backup_score` and
+  `counters.primary` / `counters.backup`. The reader now uses the keys of the
+  writer. The file format is unchanged.
+
+### Added (tests)
+
+- **`src/web/tests/unit/test_writer_reader.py`** runs the real bash writer and
+  the real reader against each other.
+- **`src/web/tests/unit/test_route_reader.py`** covers the route lookup,
+  including a missing route, a missing binary and a lookup that hangs.
+
+#### Documentation corrected against the code
+
+- `docs/explanation/state-file-ownership.md` and
+  `docs/reference/architecture-overview.md` list `failover-web` as a reader of
+  `connection_metrics`. The file is written once per check (`CHECK_INTERVAL`,
+  default 15 s), not every 5 s.
+- `docs/how-to/install-from-source.md` has a section on upgrading: which
+  services restart themselves after `install.sh` and which need a manual
+  restart.
+
+### Upgrade notes
+
+- **Run `sudo ./install.sh --with-web-ui` again and restart `failover-web`.**
+  The code of the daemons is unchanged, but the installer rewrites their
+  scripts. `failover-monitor` and `route-guardian` notice that
+  (`src/lib/script-watch.sh`) and restart themselves once, with the default
+  intervals within about five minutes.
+
 ## [0.18.0] - 2026-12-24: An alert counts as sent only after the webhook accepted it
 
 If the webhook did not answer, an alert was lost and nothing said so. Both

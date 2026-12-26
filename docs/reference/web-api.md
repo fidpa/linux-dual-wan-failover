@@ -34,6 +34,8 @@ Returns the current snapshot as JSON.
 {
   "timestamp": 1746522305,
   "current_wan": "primary",
+  "active_interface": "eth0",
+  "active_interface_error": null,
   "primary_interface": "eth0",
   "backup_interface": "lte0",
   "freshness": "fresh",
@@ -64,6 +66,28 @@ Returns the current snapshot as JSON.
 `FAILOVER_WEB_STATE_STALE_SECONDS` (default 30 s), `stale` between that
 and `FAILOVER_WEB_STATE_MISSING_SECONDS` (default 60 s), and `missing`
 beyond that.
+
+`active_interface` is the interface the kernel routes internet traffic
+through at the moment of the request (`ip -4 route get 8.8.8.8`; the lookup
+sends no packet). `current_wan` is the daemon's record of its last decision
+and trails a switch by about one check interval (`CHECK_INTERVAL`, default
+15 s). Use `active_interface` to learn which link is in use, and
+`current_wan` to learn what the daemon has confirmed.
+
+| `active_interface` | `active_interface_error` | Meaning |
+|---|---|---|
+| interface name | `null` | Traffic leaves through this interface. It can be neither the primary nor the backup, for example with a VPN default route. |
+| `null` | `null` | The kernel has no route to the internet. |
+| `null` | text | The lookup failed, the interface is unknown. The text names the reason. |
+
+The lookup covers IPv4 only. Both fields are present even when the daemon's
+state files are missing. The column of the same name in the metrics
+collector's events database is something else: the collector derives it from
+`current_wan`.
+
+`score`, `failures` and `recoveries` are the values the daemon decides
+with. They are `null` when the state file is missing or does not contain
+them.
 
 ### `GET /api/state-html`
 

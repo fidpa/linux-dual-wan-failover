@@ -219,10 +219,18 @@ curl -s http://127.0.0.1:8091/health | jq .
 Smoke test from a LAN client (replace the hostname):
 
 ```bash
-curl -s https://failover.local/api/state | jq '.current_wan, .freshness'
+curl -s https://failover.local/api/state | jq '.current_wan, .active_interface, .freshness'
 # "primary"
+# "eth0"
 # "fresh"
 ```
+
+`active_interface` is the interface the kernel routes internet traffic
+through at the moment of the request; `current_wan` follows a switch with a
+delay. See [`web-api.md`](../reference/web-api.md#get-apistate).
+
+After an upgrade, restart `failover-web`: the installer does not do it. See
+[Upgrading](install-from-source.md#upgrading).
 
 ## 8. Use it
 

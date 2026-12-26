@@ -25,7 +25,7 @@ discipline that doesn't require any locking on the read side.
 | `/run/failover-in-progress.lock` | `routing.sh::safe_route_change` (every route change) + `nmcli-failover-monitor` (emergency path) | `route-guardian` (skips its whole check cycle while present) |
 | `/run/failover-route.lock` | held with `flock` by whoever is mutating routes — `routing.sh`, `route-guardian`, `nmcli-failover-monitor` | nobody reads it; the file is a lock, not a message (see below) |
 | `/run/linux-dual-wan-failover/wan-state/active_wan` | `failover-monitor` (after each route change) | `route-guardian`, `failover-metrics-collector` |
-| `/run/linux-dual-wan-failover/wan-state/connection_metrics` | `failover-monitor` (every 5 s) | `failover-metrics-collector` |
+| `/run/linux-dual-wan-failover/wan-state/connection_metrics` | `failover-monitor` (once per check, `CHECK_INTERVAL`, default 15 s) | `failover-metrics-collector`, `failover-web` |
 | `/run/linux-dual-wan-failover/wan-state/pending_failover_id` | `nmcli-failover-monitor` (before USR1) | `failover-monitor` (consumes it) |
 | `/run/linux-dual-wan-failover/wan-state/last_failover_id` | `routing.sh` / `nmcli-failover-monitor` (== lockfile ID) | `failover-metrics-collector` |
 | `/run/linux-dual-wan-failover/wan-state/last_failover` | `failover-monitor` (after each route change) | `failover-web` (anti-flapping pre-check) |
