@@ -2,7 +2,9 @@
 
 Failover stacks that "just work" in a lab tend to flap in production. This
 document covers the four mechanisms `failover-monitor` uses to make sure
-that doesn't happen.
+that doesn't happen. The complete list of rules, including the ones that skip
+these mechanisms, is in
+[scoring.md](../reference/scoring.md#decision).
 
 ## 1. Asymmetric thresholds
 
@@ -10,6 +12,7 @@ Failover and failback use different score conditions:
 
 ```
 fail over   when primary_score < FAILOVER_THRESHOLD_DOWN  (default 60)
+            AND the backup is clearly better (above 70, more than 20 ahead)
 fail back   when primary_score >= MIN_FAILBACK_SCORE      (default 60)
             AND the time-based stability gates have passed
             (MIN_BACKUP_TIME + MIN_STABLE_DURATION, section 3)
@@ -28,11 +31,12 @@ a minimum dwell time on the backup, and a continuous stability window.
 
 ## 2. Consecutive-check requirements
 
-A single bad scoring round doesn't trigger failover:
+While the primary is degraded but still carries traffic, a single bad scoring
+round doesn't trigger failover:
 
 ```
-fail over only after FAILURE_THRESHOLD = 5 consecutive failures
-fail back only after RECOVERY_THRESHOLD = 20 consecutive successes
+score-based failover only after FAILURE_THRESHOLD = 5 consecutive failures
+regular failback     only after RECOVERY_THRESHOLD = 20 consecutive successes
 ```
 
 At the default `CHECK_INTERVAL=15s`:
@@ -42,9 +46,17 @@ At the default `CHECK_INTERVAL=15s`:
 | fail over | 5 × 15 = **75 s** of bad-score before action |
 | fail back | 20 × 15 = **300 s** of good-score before action |
 
+Three findings skip the failure counter and switch in the same round, because
+waiting would only prolong an outage: the primary has no carrier, its packet
+loss is above `CRITICAL_PACKET_LOSS` (50 %), or its score is below
+`EMERGENCY_THRESHOLD` (15). Each of them also requires a usable backup. An
+event from `nmcli-failover-monitor` skips the counter as well.
+
 Failback is harder than failover on purpose. Failback into a primary
 that _almost_ works is worse than staying on a slightly-suboptimal
-backup.
+backup. Two cases skip the recovery counter and the time gates: the quota hard
+block switches back at once, and the emergency failback gives up a backup with
+persistently slow DNS after 30 minutes at the earliest.
 
 ## 3. Cooldowns
 
@@ -53,12 +65,20 @@ Even if the thresholds-and-counters say "switch again", the cooldowns say
 
 ```
 ANTI_FLAPPING_DELAY         = 600 s  (10 min; automatic failback only, score-based failover has no cooldown)
+ANTI_FLAPPING_DELAY_INSTANT = 60 s   (1 min; failover on an event from nmcli-failover-monitor)
 MANUAL_ACTION_COOLDOWN      = 60 s   (1 min; manual failback and force-failover from the Web-UI)
 EMERGENCY_FAILBACK_COOLDOWN = 3600 s (60 min after an emergency failback)
 ```
 
 These bound the worst-case automatic flap rate. Even adversarial traffic
-can't make the daemon fail back more often than ~6 times per hour.
+can't make the daemon fail back more often than ~6 times per hour. The one
+exception is the failback under an active quota hard block. It has no cooldown
+and needs none: while the block is active, nothing switches to the backup
+again.
+
+After both links were degraded at the same time, the score-based rules and the
+automatic failback also pause for 300 s; see
+[When nothing switches](../reference/scoring.md#when-nothing-switches).
 
 ### Manual actions get a short cooldown of their own
 
@@ -104,7 +124,7 @@ on an unknown value.
 
 ## 4. Stability window for failback
 
-Failback requires the primary to have been stable for `MIN_STABLE_DURATION`
+The regular failback requires the primary to have been stable for `MIN_STABLE_DURATION`
 (default 900 s = 15 min). The window starts when the primary's score first
 returns to `FAILOVER_THRESHOLD_DOWN` or above after a dip.
 
@@ -164,7 +184,7 @@ If you're seeing flapping:
   backup was fine, failed back too quickly".
 - **Lower `EMERGENCY_THRESHOLD`** before you raise it. Emergency
   failover should be reserved for catastrophic primary failures
-  (score 0–15), not borderline ones.
+  (score 0–14), not borderline ones.
 
 What not to touch unless you know why:
 

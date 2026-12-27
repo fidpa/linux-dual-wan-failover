@@ -33,9 +33,9 @@ Arrays (`CHECK_IPS=(...)`) are read by the bash side only.
 | Health checks | `CHECK_IPS`, `DNS_SERVERS`, `DNS_TEST_DOMAINS`, `DNS_TEST_METHOD` | no (sane defaults; `DNS_TEST_METHOD=doh` — leave it there, see note below) |
 | WAN quality probe | `WAN_QUALITY_TARGET_MODE`, `WAN_QUALITY_PROBE_SAMPLES`, `WAN_QUALITY_PROM_MAX_AGE` | no (default: `internet`, 10 samples, 300 s) |
 | Timing | `CHECK_INTERVAL`, `ROUTE_GUARDIAN_CHECK_INTERVAL` | no (sane defaults) |
-| Hysteresis | `FAILOVER_THRESHOLD_DOWN`, `FAILURE_THRESHOLD`, `RECOVERY_THRESHOLD`, `EMERGENCY_THRESHOLD` | no (sane defaults) |
-| Cooldowns | `ANTI_FLAPPING_DELAY`, `MANUAL_ACTION_COOLDOWN`, `EMERGENCY_FAILBACK_COOLDOWN` | no (sane defaults: 600 s automatic failback, 60 s manual Web-UI actions, 3600 s after an emergency failback) |
-| Emergency failback | `EMERGENCY_FAILBACK_MIN_BACKUP_TIME`, `EMERGENCY_FAILBACK_DEGRADED_CHECKS`, `EMERGENCY_FAILBACK_DNS_THRESHOLD_MS` | no — but read the note below before lowering any of them |
+| Hysteresis | `FAILOVER_THRESHOLD_DOWN`, `FAILURE_THRESHOLD`, `RECOVERY_THRESHOLD`, `EMERGENCY_THRESHOLD`, `CRITICAL_PACKET_LOSS` | no (sane defaults; how they interact is in [scoring.md](scoring.md#decision)) |
+| Cooldowns | `ANTI_FLAPPING_DELAY`, `ANTI_FLAPPING_DELAY_INSTANT`, `MANUAL_ACTION_COOLDOWN`, `EMERGENCY_FAILBACK_COOLDOWN` | no (sane defaults: 600 s automatic failback, 60 s failover on a link event, 60 s manual Web-UI actions, 3600 s after an emergency failback) |
+| Emergency failback | `EMERGENCY_FAILBACK_MIN_BACKUP_TIME`, `EMERGENCY_FAILBACK_DEGRADED_CHECKS`, `EMERGENCY_FAILBACK_DNS_THRESHOLD_MS`, `EMERGENCY_FAILBACK_MIN_PRIMARY_SCORE` | no — but read the note below before lowering any of them |
 | Failback gating | `MIN_FAILBACK_SCORE`, `MIN_BACKUP_TIME`, `MIN_STABLE_DURATION`, `STABILITY_RESET_THRESHOLD` | no (sane defaults) |
 | Latency / loss | `DSL_LATENCY_*`, `LTE_LATENCY_*`, `PACKET_LOSS_*` | no (sane defaults) |
 | Alerting plugin | `ALERTING_BACKEND`, `ALERTING_PLUGIN_DIR`, `ALERTING_PLUGIN_PATH`, `ALERT_RATE_LIMIT_SECONDS` | no (default: `none`; route-guardian repeats an alert type at most every 300 s) |
@@ -62,8 +62,8 @@ Most operators only ever touch these. Everything else has working defaults for t
 | `PRIMARY_METRIC_DEMOTED` | `500` | Routing metric during failover. Higher than `BACKUP_METRIC` so backup route wins. |
 | `BACKUP_METRIC` | `200` | Routing metric for the backup interface. Always between normal and demoted. |
 | `CHECK_INTERVAL` | `15` (s) | How often the orchestrator scores both interfaces. Shorter = faster detection; longer = more resilient to transients. |
-| `FAILURE_THRESHOLD` | `5` | Consecutive bad-score rounds before failover. At 15 s intervals: 75 s of degradation before action. |
-| `RECOVERY_THRESHOLD` | `20` | Consecutive good-score rounds before failback. At 15 s intervals: 5 minutes of stability required. |
+| `FAILURE_THRESHOLD` | `5` | Consecutive bad-score rounds before a score-based failover. At 15 s intervals: 75 s of degradation before action. A dead primary [does not wait for it](scoring.md#primary-to-backup). |
+| `RECOVERY_THRESHOLD` | `20` | Consecutive good-score rounds before the regular failback. At 15 s intervals: 5 minutes. `MIN_BACKUP_TIME` and `MIN_STABLE_DURATION` apply on top. |
 
 For alerting and quota, set `ALERTING_BACKEND` and `QUOTA_PROVIDER` — see their
 respective how-to guides.

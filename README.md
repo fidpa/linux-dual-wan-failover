@@ -11,11 +11,10 @@
 **Dual-WAN failover for Linux routers, measured in production: median time to the backup under a minute.**
 
 > Detect a dead primary uplink with a scoring loop, plus a NetworkManager
-> event watcher for the case where the link itself goes down. Switch the
-> default route to the backup, clean up the stale routes NetworkManager leaves
-> behind, and recover automatically when the primary comes back. All in pure
-> Bash plus a Python metrics collector, on a Linux box with `systemd` and
-> `iproute2`.
+> event watcher for the disconnects it reports. Switch the default route to
+> the backup, clean up the stale routes NetworkManager leaves behind, and
+> recover automatically when the primary comes back. All in pure Bash plus a
+> Python metrics collector, on a Linux box with `systemd` and `iproute2`.
 
 ## Why this exists
 
@@ -128,7 +127,7 @@ Four cooperating systemd services:
 │ nmcli-failover-monitor     │  USR1   │ failover-monitor             │
 │ Link-down poll every 500 ms│────────▶│ Orchestrator: polls every 15s│
 │ parses `nmcli monitor`     │         │ Score-based 0-100 logic      │
-│ writes lockfile            │         │ Switches default route       │
+│ writes Event-ID            │         │ Switches default route       │
 └────────────────────────────┘         └──────────────────────────────┘
                                                     │
                                                     │ writes active_wan
@@ -148,12 +147,14 @@ Four cooperating systemd services:
                                        └──────────────────────────────┘
 ```
 
-- **`nmcli-failover-monitor`** is the fast lane. NetworkManager emits a
-  `disconnected` event for the WAN connection; the monitor then polls
-  `ip link` every 500 ms until the interface has really left `state UP`, and
-  signals the orchestrator (`SIGUSR1`). If the link comes back before the
-  five-second timeout, the event is written off as a false alarm and no
-  failover happens.
+- **`nmcli-failover-monitor`** is the fast lane. When NetworkManager reports the
+  primary as `disconnected`, the monitor polls `ip link` every 500 ms until the
+  interface has really left `state UP`, and signals the orchestrator
+  (`SIGUSR1`). If the link is still up after five seconds, the event is written
+  off as a false alarm. An unplugged Ethernet cable does not take this lane:
+  NetworkManager reports it as `unavailable`, which the monitor does not act on.
+  The orchestrator sees the missing carrier itself in its next round and
+  switches then.
 - **`failover-monitor`** is the slow lane. It runs a scoring loop every
   `CHECK_INTERVAL` seconds and sums four probes per interface: reachability of
   the `CHECK_IPS` (0 to 25, proportional), DNS-over-HTTPS, the gateway ping and
@@ -248,14 +249,16 @@ See [`docs/how-to/trace-failover.md`](docs/how-to/trace-failover.md).
 
 ### Failing over is cheap, failing back is gated
 
-The two directions are deliberately asymmetric. A failover fires once the
-primary scores below `FAILOVER_THRESHOLD_DOWN` (60) for `FAILURE_THRESHOLD` (5)
-consecutive checks, which at a 15 s `CHECK_INTERVAL` is about 75 s of
-tolerance. An emergency score below `EMERGENCY_THRESHOLD` (15) skips the
-counter entirely.
+The two directions are deliberately asymmetric. A degraded primary triggers a
+failover once it scores below `FAILOVER_THRESHOLD_DOWN` (60) for
+`FAILURE_THRESHOLD` (5) consecutive checks, which at a 15 s `CHECK_INTERVAL` is
+about 75 s of tolerance, and the backup scores clearly better. No carrier,
+packet loss above 50 % or a score below `EMERGENCY_THRESHOLD` (15) skips the
+counter entirely, provided the backup is usable. If both links are bad, the
+router stays where it is.
 
-Failback has to clear four independent gates, all of them at their default
-values here:
+The regular failback has to clear four independent gates, all of them at their
+default values here:
 
 | Gate | Default | Meaning |
 |---|---|---|
@@ -268,6 +271,11 @@ Any primary score below `FAILOVER_THRESHOLD_DOWN` restarts the stability
 window, so a flapping link never accumulates the 900 s it needs. That is where
 the anti-flapping behaviour comes from: not from a score gap, but from a time
 gate that a flapping link cannot satisfy.
+
+Two cases go back earlier: a backup whose DNS stays slow, after 30 minutes at
+the earliest, and an active quota hard block, at once. Every rule with its
+exact conditions is in
+[`docs/reference/scoring.md`](docs/reference/scoring.md#decision).
 
 Earlier releases documented a 20-point hysteresis gap
 (`FAILOVER_THRESHOLD_UP=80`, `HYSTERESIS_GAP=20`). That path was unreachable:

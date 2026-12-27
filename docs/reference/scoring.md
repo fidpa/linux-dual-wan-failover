@@ -1,7 +1,10 @@
-# Scoring algorithm
+# Scoring algorithm and switching rules
 
-`failover-monitor`'s decision to switch routes is driven by a per-interface
-score from 0 to 100. This document describes how that score is computed.
+`failover-monitor` scores each interface from 0 to 100 and decides from those
+scores, plus the link state, packet loss, DNS time and quota state, when to
+switch routes. This document describes how the score is computed and lists
+every rule for switching to the backup and back
+([Decision](#decision)). The other documents refer to it.
 
 ## Inputs
 
@@ -92,21 +95,82 @@ score = max(0, min(100, score))
 
 ## Decision
 
-After both interfaces have a score:
+Every round (`CHECK_INTERVAL`, 15 s by default), once both interfaces have a
+score, `check_failover_conditions()` in
+[`src/services/failover-monitor.sh`](../../src/services/failover-monitor.sh)
+applies the rules below. Numbers next to a variable name are its default;
+numbers without one are fixed in the code. The reason is the word that appears
+in the `FAILOVER:` log line and in the
+[events database](metrics.md).
 
-```
-If current_active == primary:
-    if primary_score < FAILOVER_THRESHOLD_DOWN  for FAILURE_THRESHOLD consecutive rounds
-        → fail over to backup
-    if primary_score < EMERGENCY_THRESHOLD on a single round
-        → emergency fail over (skip consecutive-check)
+### Primary to backup
 
-If current_active == backup:
-    if primary_score >= MIN_FAILBACK_SCORE for RECOVERY_THRESHOLD consecutive rounds
-        AND time_on_backup >= MIN_BACKUP_TIME
-        AND primary_continuously_stable_for >= MIN_STABLE_DURATION
-        → fail back to primary
-```
+The rules are checked from top to bottom, and the first match switches.
+
+| Reason | Primary | Backup | Takes effect |
+|---|---|---|---|
+| `primary_no_carrier` | no carrier (cable unplugged, modem off) | carrier, score above 0 | same round |
+| `critical_packet_loss` | packet loss above `CRITICAL_PACKET_LOSS` (50 %) | score above 50 | same round |
+| `emergency` | score below `EMERGENCY_THRESHOLD` (15) | score above 50 | same round |
+| `severely_degraded` | score 30 or lower | score above 25 | after `FAILURE_THRESHOLD` (5) rounds |
+| `score_based` | score below `FAILOVER_THRESHOLD_DOWN` (60) | score above 70 and more than 20 points above the primary | after `FAILURE_THRESHOLD` (5) rounds |
+
+- **The five rounds** are consecutive rounds with the primary below
+  `FAILOVER_THRESHOLD_DOWN`. The other conditions only have to hold in the
+  round that decides.
+- **A backup that is not good enough means no switch.** With the primary at 45
+  and the backup at 60, traffic stays on the primary however long that lasts.
+  A primary at 0 with a backup at 40 switches after five rounds, not after one.
+- **Packet loss** comes from `wan_quality.prom`, which
+  `failover-metrics-collector` refreshes on its own, slower cycle, so the rule
+  acts in the first round after a new reading. If the file is missing or older
+  than `WAN_QUALITY_PROM_MAX_AGE` (300 s), the orchestrator measures the loss
+  itself.
+- **No cooldown** applies to these five rules.
+
+A dead line does not always score 0. If the modem still answers, the gateway
+test alone is worth 25 points, which is above `EMERGENCY_THRESHOLD`. The switch
+then comes from the packet loss rule or, failing that, after five rounds.
+
+Two more triggers do not wait for the regular round:
+
+| Reason | Condition | Cooldown |
+|---|---|---|
+| `instant_event` | `SIGUSR1` from `nmcli-failover-monitor`. Both interfaces are scored again. Switches if the backup scores higher than the primary and either the primary is at 50 or lower or the backup is above 50. | `ANTI_FLAPPING_DELAY_INSTANT` (60 s) since the last switch |
+| `manual_failover_force` | Button in the Web-UI. The scores are logged but not evaluated. | `MANUAL_ACTION_COOLDOWN` (60 s) since the last switch |
+
+### Backup to primary
+
+| Reason | Conditions, all required |
+|---|---|
+| `quota_block_failback` | the [quota hard block](../how-to/configure-quota-tracking.md#hard-block-stop-all-backup-traffic-at-the-quota-opt-in) is active; the primary has carrier. The primary's score is ignored, and there is no waiting time or cooldown. |
+| `failback` (emergency) | DNS time on the backup above `EMERGENCY_FAILBACK_DNS_THRESHOLD_MS` (800 ms) in `EMERGENCY_FAILBACK_DEGRADED_CHECKS` (6) fresh readings in a row; primary score at least `EMERGENCY_FAILBACK_MIN_PRIMARY_SCORE` (60); on the backup for `EMERGENCY_FAILBACK_MIN_BACKUP_TIME` (1800 s); `EMERGENCY_FAILBACK_COOLDOWN` (3600 s) since the last emergency failback; `ANTI_FLAPPING_DELAY` (600 s) since the last switch |
+| `failback` (regular) | primary at `FAILOVER_THRESHOLD_DOWN` (60) or above for `RECOVERY_THRESHOLD` (20) rounds in a row; on the backup for `MIN_BACKUP_TIME` (3600 s); primary stable for `MIN_STABLE_DURATION` (900 s); primary score at least `MIN_FAILBACK_SCORE` (60) in the deciding round; `ANTI_FLAPPING_DELAY` (600 s) since the last switch |
+| `manual_failback` | Button in the Web-UI; `MANUAL_ACTION_COOLDOWN` (60 s) since the last switch. The scores are logged but not evaluated. |
+
+The backup's score plays no part in the regular failback: a primary that meets
+the conditions is preferred even if the backup scores higher. The emergency
+failback skips `RECOVERY_THRESHOLD`, `MIN_BACKUP_TIME` and
+`MIN_STABLE_DURATION`. It logs `EMERGENCY FAILBACK` but is recorded with the
+same reason as the regular one. A restart of `failover-monitor` while on the
+backup starts `MIN_BACKUP_TIME` and `EMERGENCY_FAILBACK_MIN_BACKUP_TIME` again.
+
+### When nothing switches
+
+- **Both interfaces at `BOTH_DEGRADED_THRESHOLD` (25) or lower:** the
+  orchestrator stays on the current WAN, sends an
+  [alert](../how-to/configure-mattermost.md#how-often-failover-monitor-alerts-when-both-links-are-degraded)
+  and resets the counters. For 300 s after the last such round, the
+  `emergency`, `severely_degraded`, `score_based` and both `failback` rules
+  stay suspended, and the counters start only after that. Missing carrier,
+  critical packet loss, the quota hard block, an instant event and manual
+  actions are not suspended. The carrier rule still applies while both scores
+  are low, for example with a dead primary and a backup at 20.
+- **Quota hard block active:** no rule, event or button switches to the backup.
+- **The new route fails its check:** after changing the metrics, the
+  orchestrator verifies that the kernel routes through the new interface and
+  that a ping over it gets an answer. If not, it restores the old routes and
+  tries again in the next round in which a rule matches.
 
 ## Why these defaults?
 
@@ -124,6 +188,10 @@ If current_active == backup:
 ## Where the numbers actually live
 
 The default values above are documented in
-[`config/failover.conf.example`](../../config/failover.conf.example).
-The implementation is in
-[`src/lib/performance.sh::test_interface_comprehensive()`](../../src/lib/performance.sh).
+[`config/failover.conf.example`](../../config/failover.conf.example), except
+`CRITICAL_PACKET_LOSS` and `ANTI_FLAPPING_DELAY_INSTANT`. Their defaults are in
+`failover-monitor.sh`, and a line in `failover.conf` overrides them.
+The score is computed in
+[`src/lib/performance.sh::test_interface_comprehensive()`](../../src/lib/performance.sh),
+the switching rules are in
+[`src/services/failover-monitor.sh::check_failover_conditions()`](../../src/services/failover-monitor.sh).

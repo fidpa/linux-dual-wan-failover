@@ -5,6 +5,65 @@ All notable changes to `linux-dual-wan-failover` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.19.1] - 2026-12-27: The documented switching rules match the code
+
+The documentation described one way to the backup in detail (a score below 60
+for five checks) and mentioned the emergency score. `failover-monitor` has
+further rules: missing carrier, packet loss above 50 %, a rule for scores of 30
+or lower, and a minimum score of the backup for each of them. Several documents
+also quoted log lines that the code does not print, so an operator searching
+the journal for them found nothing. Found while drawing a diagram of the rules
+from `check_failover_conditions()` in `src/services/failover-monitor.sh`.
+
+This release changes documentation only.
+
+#### Documentation corrected against the code
+
+- **All rules for switching to the backup and back are now in one place.** The
+  "Decision" section of `docs/reference/scoring.md` lists each rule with its
+  conditions, its waiting time and the `reason` it leaves in the log and the
+  events database. It also covers when nothing switches: a backup that is not
+  good enough, both links at `BOTH_DEGRADED_THRESHOLD` or lower, and an active
+  quota hard block. The README, `docs/explanation/anti-flapping.md`,
+  `docs/reference/config.md` and the how-tos link there.
+
+- **An unplugged Ethernet cable is detected by the scoring loop, not by the
+  NetworkManager event.** The README and `docs/explanation/why-event-driven.md`
+  said the event path covers it. Measured in a container with NetworkManager
+  1.52.1, a lost carrier is reported as `eth0: unavailable`, and
+  `process_network_event()` in `src/services/nmcli-failover-monitor.sh` does not
+  act on that line. The orchestrator reads the carrier itself and switches in
+  its next check, provided the backup has carrier and a score above 0. The
+  documentation now describes this behaviour; the code is unchanged.
+
+- **The event path re-scores both interfaces and does not write the failover
+  lockfile.** `docs/explanation/why-event-driven.md` said it skips scoring and
+  creates the lockfile before the signal. Only the emergency path of
+  `nmcli-failover-monitor`, for an orchestrator that cannot be reached, writes
+  it. The diagrams in the README and `docs/reference/architecture-overview.md`
+  are corrected too.
+
+- **A dead primary does not wait for five checks.** The polling example in
+  `docs/explanation/why-event-driven.md` counted five checks for a score of 0.
+  A score below `EMERGENCY_THRESHOLD` switches in the first check if the backup
+  scores above 50. The example now shows a degraded primary.
+
+- **The test instructions describe what `nmcli connection down` does.** It
+  leaves the Ethernet link up, so no `SIGUSR1` is sent, and the switch comes
+  from the next check with `reason=emergency` or `reason=critical_packet_loss`.
+  `docs/how-to/safe-failover-testing.md` and `docs/tutorial/01-quickstart.md`
+  promised a handover by signal or a failback after five minutes.
+
+- **The quoted log lines are the ones the services print.** This affects the
+  table and the `grep` command in `docs/how-to/debug-failover.md`, the test
+  how-to and the startup output in the quickstart.
+
+- **`docs/reference/config.md` lists three variables it left out:**
+  `CRITICAL_PACKET_LOSS` (default 50), `ANTI_FLAPPING_DELAY_INSTANT` (default
+  60) and `EMERGENCY_FAILBACK_MIN_PRIMARY_SCORE` (default 60). The first two
+  are not in `config/failover.conf.example`; a line in `failover.conf` sets
+  them.
+
 ## [0.19.0] - 2026-12-26: The Web-UI shows scores and counters, and the API names the link in use
 
 The dashboard showed `N/A` for both scores and a dash for every failure and

@@ -7,7 +7,7 @@
 
 ```bash
 # Show the orchestrator's recent decisions.
-sudo journalctl -u failover-monitor --since '15 minutes ago' | grep -E 'Score|Failover|Failback'
+sudo journalctl -u failover-monitor --since '15 minutes ago' | grep -iE 'failover:|failback|emergency|critical|degraded|carrier|USR1'
 
 # Look at the metrics database (after-the-fact).
 sudo sqlite3 /var/lib/linux-dual-wan-failover/failover-metrics-collector/failover-events.db \
@@ -18,12 +18,20 @@ The most informative log lines:
 
 | Pattern | Meaning |
 |---------|---------|
-| `USR1 received: instant failover` | nmcli-failover-monitor signalled a fast failover. |
-| `Failover triggered: eth0 → lte0 (score X)` | Score-based failover. |
-| `Emergency-Failover: score below EMERGENCY_THRESHOLD` | One bad scoring round triggered failover (rare; thresholds were configured aggressively). |
+| `FAILOVER: eth0 → lte0 \| reason=…` | The route was switched, in either direction. `reason` names the rule, see [scoring.md](../reference/scoring.md#decision). |
+| `USR1 signal received - processing instant failover check` | nmcli-failover-monitor signalled a link event. |
+| `PRIMARY NO CARRIER: eth0 Layer-1 dead` | Cable unplugged or modem off; switches in the same round. |
+| `CRITICAL PACKET LOSS on primary - forcing failover to backup` | Packet loss above `CRITICAL_PACKET_LOSS` (50 %); switches in the same round. |
+| `EMERGENCY: eth0 score critical (0 < 15), lte0 available (100)` | Score below `EMERGENCY_THRESHOLD`; switches in the same round. |
+| `SEVERELY DEGRADED: eth0=25 ≤30 with 5 failures` | Score of 30 or lower after `FAILURE_THRESHOLD` rounds; a mediocre backup is enough. |
+| `Failover triggered: eth0=50, lte0=100 (delta >20, 5 consecutive failures)` | Score-based failover. |
+| `BOTH INTERFACES DEGRADED: eth0=0, lte0=25 (threshold=25)` | Both links are bad; the daemon stays on the current WAN. |
 | `Failover to lte0 blocked: quota hard block active` | `QUOTA_HARD_BLOCK` is on and the quota is used up — intended, see [configure-quota-tracking.md](configure-quota-tracking.md#hard-block-stop-all-backup-traffic-at-the-quota-opt-in). |
 | `QUOTA-BLOCK FAILBACK` | The daemon was on the backup when the block became active and switched back at once. |
-| `Failback triggered after RECOVERY_THRESHOLD stable rounds` | DSL recovered and stayed stable. |
+| `EMERGENCY FAILBACK: lte0 end-to-end degraded (DNS slow)` | The backup was up but its DNS stayed slow, so the daemon went back early. |
+| `Failback triggered: eth0 recovered and stable` | The primary passed all gates of the regular failback. |
+| `Failback suppressed by …` | A gate or cooldown is still running; the line names it and the time left. |
+| `No failover: eth0=… lte0=… \| failures=2/5` | No rule matched in this round. |
 
 ## "It should have failed over and didn't"
 
@@ -120,7 +128,7 @@ If the route-guardian seems asleep:
 
 ```bash
 sudo journalctl -u route-guardian -n 100
-# Look for: "Skipping due to failover-in-progress lockfile"
+# Look for: "Failover in progress - skipping route checks"
 # If you see that for many cycles → stale lockfile (see above).
 ```
 

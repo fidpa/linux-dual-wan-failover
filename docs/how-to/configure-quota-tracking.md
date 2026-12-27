@@ -70,9 +70,12 @@ By default:
 | Quota used | Cap on backup score | Effect |
 |------------|---------------------|--------|
 | < 90 % | none | Backup competes normally. |
-| ≥ 90 % | 40 | DSL wins at normal scores. |
-| ≥ 96 % | 10 | DSL wins even at heavy degradation. |
+| ≥ 90 % | 40 | DSL wins at normal scores. A failover needs DSL at 30 or lower for five rounds, no carrier, or a link event. |
+| ≥ 96 % | 10 | DSL wins even at heavy degradation. Only a DSL link without carrier still fails over. |
 | ≥ 100 % | 0 | Backup scores 0 — no score-based failover. The kernel can still route over it; see the hard block below. |
+
+The conditions behind the last column are in
+[`../reference/scoring.md`](../reference/scoring.md#primary-to-backup).
 
 Adjust in `failover.conf`:
 

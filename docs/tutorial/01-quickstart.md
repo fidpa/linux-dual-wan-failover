@@ -106,11 +106,12 @@ journalctl -u failover-monitor -n 30
 You should see something like:
 
 ```
-Starting linux-dual-wan-failover — orchestrator...
-[INFO] Loaded /etc/linux-dual-wan-failover/failover.conf
-[INFO] PRIMARY=eth0 (metric 50), BACKUP=lte0 (metric 200)
-[INFO] Initial scores: eth0=98, lte0=84  → active=eth0
-[INFO] Entering main loop (CHECK_INTERVAL=15s)
+[INFO] Failover Monitor v<version> starting (modular architecture)
+[INFO] Primary: eth0, Backup: lte0
+[INFO] Check interval: 15s, Metrics export: 5s
+[INFO] Initialized active_wan state: primary (detected from routing: traffic via eth0)
+[INFO] Check #1: eth0=100, lte0=100, wan=primary
+[INFO] No failover: eth0=100 lte0=100 | failures=0/5 | recoveries=1/20 | current_wan=primary
 ```
 
 ## 6. Test it (the safe way)
@@ -120,14 +121,23 @@ recovery from physical-layer events you may not be ready to handle. Use
 this simulation instead:
 
 ```bash
-# Briefly disconnect the primary via NetworkManager (recovers automatically).
+# Terminal 1: follow the orchestrator.
+sudo journalctl -u failover-monitor -f
+
+# Terminal 2: disconnect the primary via NetworkManager.
 sudo nmcli connection down "WAN-Primary"
-journalctl -u failover-monitor -f
-# Watch for: "Failover triggered: eth0 → lte0 (score 0)"
-sleep 10
+# Watch for, usually within 30 seconds:
+#   "FAILOVER: eth0 → lte0 | reason=emergency" (or reason=critical_packet_loss)
+
+# Only then bring it back.
 sudo nmcli connection up "WAN-Primary"
-# Watch for: "Failback triggered: lte0 → eth0 (stable for 5 min)"
+# Watch for, about an hour after the failover:
+#   "FAILOVER: lte0 → eth0 | reason=failback"
 ```
+
+Until then the log says why it waits: `Failback suppressed by MIN_BACKUP_TIME`.
+All switching rules are listed in
+[`docs/reference/scoring.md`](../reference/scoring.md#decision).
 
 For a fuller treatment of safe testing — including a score-collapse
 simulation that leaves the link up — see

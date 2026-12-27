@@ -24,7 +24,9 @@ With the defaults from `config/failover.conf.example`:
 
 | Direction | Gate | Default | Time |
 |---|---|---|---|
-| Failover (event path) | link-down confirmation | 5 s timeout, 500 ms poll | up to 5 s plus one scoring round |
+| Failover (event path, not for an unplugged cable) | `disconnected` event, then link-down confirmation | 5 s timeout, 500 ms poll | up to 5 s plus one scoring round |
+| Failover (dead primary) | no carrier, or score below `EMERGENCY_THRESHOLD` | next round | up to 15 s plus the round itself |
+| Failover (packet loss) | loss above `CRITICAL_PACKET_LOSS` | next collector reading, then the next round | about 1 min, longest measured outage 90 s |
 | Failover (score path) | `FAILURE_THRESHOLD` x `CHECK_INTERVAL` | 5 x 15 s | about 75 s |
 | Failback | `RECOVERY_THRESHOLD` x `CHECK_INTERVAL` | 20 x 15 s | about 5 min |
 | Failback | `MIN_BACKUP_TIME` | 3600 s | **1 h on the backup** |
@@ -33,8 +35,10 @@ With the defaults from `config/failover.conf.example`:
 
 **The failback gates are cumulative, and `MIN_BACKUP_TIME` dominates.** A
 test failover at 14:00 will not fail back before 15:00, no matter how healthy
-the primary looks at 14:05. Until then the daemon logs its reason once per
-round:
+the primary looks at 14:05. The exceptions are a backup with persistently slow
+DNS (from 30 minutes on) and an active quota hard block (at once); see
+[`../reference/scoring.md`](../reference/scoring.md#backup-to-primary).
+Until then the daemon logs its reason once per round:
 
 ```
 Failback suppressed by MIN_BACKUP_TIME: 5min elapsed, 55min remaining (60min policy)
@@ -47,8 +51,8 @@ concluding that failback is broken.
 
 ## Safe trigger #1: NetworkManager-down
 
-This produces a real "primary went away" event the way the failover stack
-expects to see it.
+This takes the IP configuration off the primary, so all four probes fail and
+the score drops to 0. The Ethernet link itself stays up.
 
 ```bash
 # In one window, watch the orchestrator.
@@ -58,14 +62,23 @@ sudo journalctl -u failover-monitor -f
 sudo nmcli connection down "WAN-Primary"
 ```
 
-Within about five seconds the orchestrator logs the handover. The exact
-wording, from `failover-monitor.sh`:
+The next scoring round, usually within 30 seconds, switches to the backup if
+the backup scores above 50:
 
 ```
-USR1 signal received - processing instant failover check
-Processing instant failover request: eth0=<score> (fresh), lte0=<score> (fresh)
-Failover triggered: eth0=<score>, lte0=<score> (delta >20, 1/5 consecutive failures)
+Check #<n>: eth0=0, lte0=<score>, wan=primary
+EMERGENCY: eth0 score critical (0 < 15), lte0 available (<score>)
+FAILOVER: eth0 → lte0 | reason=emergency | scores=(eth0=0, lte0=<score>) | ...
+Failover completed: now using lte0
 ```
+
+If the packet loss reading arrives first, the second line reads
+`CRITICAL PACKET LOSS on primary - forcing failover to backup` and the reason
+is `critical_packet_loss`.
+
+No `USR1` line appears in this test. `nmcli-failover-monitor` sees the
+`disconnected` event but signals only once the link is down, and here it stays
+up. It logs a timeout and `disconnection was transient, no failover needed`.
 
 Then bring the primary back:
 
@@ -78,7 +91,9 @@ waits for every gate in the table above. When they are finally met you get:
 
 ```
 Stability requirements met: 3612s on backup (>= 3600s), 921s eth0 stable (>= 900s)
-PREFER PRIMARY: eth0=<score> >= 60 after stability period (...) - triggering failback
+PREFER PRIMARY: eth0=<score> >= 60 after stability period (...) — triggering failback
+Failback triggered: eth0 recovered and stable (...)
+FAILOVER: lte0 → eth0 | reason=failback | ...
 ```
 
 ## Safe trigger #2: Score-collapse
@@ -100,8 +115,9 @@ of those same addresses (`dns.google` at 8.8.8.8, `cloudflare-dns.com` at
 | Gateway | one LAN hop, unaffected | 25 |
 | HTTP | `http://google.com`, unaffected | 25 |
 
-That is 50, below `FAILOVER_THRESHOLD_DOWN` (60), so the failover fires. Note
-how little headroom there is: the gateway and HTTP probes alone are worth 50
+That is 50, below `FAILOVER_THRESHOLD_DOWN` (60), so the failover fires once
+the backup scores above 70.
+Note how little headroom there is: the gateway and HTTP probes alone are worth 50
 points, and if your `CHECK_IPS` do **not** include the DoH addresses, DNS keeps
 its 25 and the total lands at 75. Nothing happens, and the test looks like a
 broken failover when it is really a test that never lowered the score enough.
@@ -125,7 +141,10 @@ grep '^CHECK_IPS=' /etc/linux-dual-wan-failover/failover.conf
 ```
 
 After `FAILURE_THRESHOLD` (5) consecutive rounds at 50, roughly 75 seconds in,
-the failover fires. Cleanup removes only the test table:
+the failover fires with `reason=score_based`. It usually fires earlier with
+`reason=critical_packet_loss`: the metrics collector measures packet loss
+against the same `CHECK_IPS`, so its next reading reports 100 %. Cleanup
+removes only the test table:
 
 ```bash
 sudo nft delete table inet failover_test
